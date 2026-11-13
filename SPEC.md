@@ -1316,6 +1316,149 @@ P5A-D19 to P5A-D22 are defaults this specification proposes, approved with it.
   - cancelling a parent ends its running children `cancelled`, with nothing remaining after `aclose()`.
   - **Checked against the store, the provider and the commands' own output, on both stores,** each check naming its subject with a witness independent of the property (KNOWLEDGE-1afcf6b2): ten times on `DockerProvider` before review, and on `FakeProvider` in the gates, under DECISION-a00773b0 and DECISION-a7d6a1f5.
 
+### Phase 6, increment 1: durable pauses (M55 to M58)
+
+Phase 4 made every interruption and every decision a database row, but kept the wait in memory:
+only the `Runner` that paused a run can decide it, and a crash leaves the run `running` with
+interruptions nobody can decide (P4-D2, P4-D14, FR-116). Increment 1 makes a top-level run paused
+for tool approval survive its process: any `Runner` on the same Postgres store, in the run's
+tenancy, can list the pause, decide it and resume the run, once the process that owned it has
+died or stopped. Crash recovery of a run that was running, not paused, and idempotency keys for
+tools are increment 2 (P6-D1). Claim-locks move onto leases, closing C6 and FR-95's dead holder
+(P6-D8).
+
+**What exists** (inventory of 2026-11-12, DECISION-83b1d80a, checked by the draft's review):
+- **Rows:** `interruptions`, `interruption_decisions` (one per interruption) and
+  `standing_decisions` (migrations `0014`, `0015`, `0017`, `0018`). A tool approval's `request`
+  holds the frozen post-hook arguments, so `ApprovedCall` can be rebuilt from its row. Each
+  interruption is appended by its own store call; a failed append is that call's `check_failed`
+  outcome (NFR-30).
+- **The wait is in memory:** `ApprovalWaits` is a registry per `Runner` instance. The waiting
+  coroutine re-reads the store at least every 5 s, for approvals and input requests alike, and
+  only it writes an `expiry` decision. `Runner.decide` and `respond` refuse an interruption no wait
+  of their own `Runner` holds (`InterruptionNotWaiting`). `expires_at` is set and judged by the
+  process's clock.
+- **A paused turn's earlier results are in memory only:** the assistant message is stored before
+  its calls run, the tool results message only after the whole turn. Under P4-D13 the batches
+  before the first approval have run, with their `ToolCalled` events written, and their results
+  exist only in the turn's locals; later batches were prepared, `before_tool` hooks included, and
+  nothing records them. After the decisions, the prepared calls run one by one, still unrecorded.
+- **No owner:** no table has an owner, lease or heartbeat column, and there is no paused status;
+  a paused run is `running`. No run write is conditioned on who writes it. Spend is written at the
+  terminal write; while a run is paused, only its `ModelCalled` and `WorkspaceCommandEnded` costs
+  are stored, and a delegating parent's children's spend is on the children's rows and events.
+- **The manifest cannot rebuild a run:** it stores hashes of the spec and instructions, the tools'
+  names and schema hashes, and the run's configuration (model, limits, budget policy, MCP
+  servers, workspace record, approval timeout), never the `Tool` callables, hooks or policies.
+- **Workspaces:** `Runner.aclose()` ends no run; it closes MCP connections and removes every
+  workspace the `Runner` created, kept ones included (FR-151). A new `Runner`'s first creation
+  reaps every workspace whose `agentsdk.owner` label names a dead process on this host, kept ones
+  included, so a crashed pause's workspace is destroyed by the next `Runner`. On Docker a
+  workspace is a volume, with one container per command.
+- **Claim-locks** hold a session-level advisory lock on a pooled connection for the holder's
+  operation (C6); a holder's lock goes when its operation ends or its connection drops (FR-95).
+- **`ToolSpec.idempotent`** exists (FR-4), defaults to `True`, and nothing reads it. The SDK's
+  writing tools, `delegate_task` and untrusted MCP tools set it `False`.
+
+**The decisions.** P6-D1 to P6-D12 are the owner's choices of 2026-11-12 (DECISION-9b3436d4,
+DECISION-83b1d80a, DECISION-a52cd804). P6-D13 to P6-D19 are defaults this specification proposes,
+approved with it.
+
+| Decision | P6-D1 to P6-D19, 2026-11-12 |
+|---|---|
+| P6-D1 Scope | Phase 6 is specified in increments. Increment 1 is durable pauses; crash recovery of a running run and idempotency keys are increment 2 |
+| P6-D2 Resume | From the store: `Runner.resume(run_id, agent, config)` rebuilds the run from Postgres within the caller's tenancy. No serialized `RunState`. The in-memory store keeps today's limits |
+| P6-D3 Unknown calls | A tool call whose outcome is unknown is never re-run: it is recorded `OutcomeUnknown` and the model is told it may or may not have happened. A tool declared idempotent may be re-run |
+| P6-D4 Workspaces | On resume, the run's workspace is found by its labels and reattached if the provider still has it; if not, the run resumes with a fresh workspace and the model is told what was lost |
+| P6-D5 Ownership | A run row carries an owner and a lease its process renews. A paused run is taken over only once its lease has lapsed, by one atomic claim |
+| P6-D6 Spec on resume | The caller re-supplies the `AgentSpec` and `RunConfig`, checked against the stored hashes; any mismatch is refused |
+| P6-D7 Pause kinds | Tool approvals of top-level runs, delegation spawn approvals included. An MCP input request cannot survive its server session; a child paused inside its parent's tool call is refused |
+| P6-D8 Claim-locks | Claim-locks move onto leases: no lock holds a pooled connection (C6), and a dead holder's lock lapses (FR-95) |
+| P6-D9 Idempotent default | `ToolSpec.idempotent` defaults to `False` (amends FR-4). The SDK's read-only tools declare `True`, so their recorded values are unchanged |
+| P6-D10 Planned stops | No release flag. A planned stop is `Runner.aclose()`: it detaches each run paused with a recorded turn, rather than cancelling it, lets its lease lapse and spares its workspace, so it can be reattached (amends FR-151, NFR-44). Every other stop (a cancelled caller, a timeout, a loop shut down without `aclose()`, a collaborator's `CancelledError`) cancels as FR-50 and P4-D14 state |
+| P6-D11 Configuration on resume | Resume also refuses a changed workspace spec, budget policy, MCP servers, `max_output_tokens`, `reasoning_effort`, scheduler limits, `approval_timeout`, `max_turns` or principal |
+| P6-D12 A lost workspace | When the workspace is gone at resume, approved calls that use it fail with a `WorkspaceLost` tool error rather than run in the fresh one |
+| P6-D13 Lease length | `Runner(lease_seconds=30)`, a finite number from 5 to 3600, renewed every third of it. A lease is judged by the database's clock |
+| P6-D14 The renewer | One daemon thread per `Runner`, started with its first leased run, holding no reference to the `Runner` (NFR-39), renews every lease it holds in one statement on a connection of its own |
+| P6-D15 Deciding | Any `Runner` on the store may decide a pending interruption of a top-level `running` run in its tenancy. A live owner finds the decision within 5 s; a lapsed run waits for `resume` |
+| P6-D16 The paused turn | A pause writes one `paused_turns` row with its interruptions, atomically: the finished calls' results, the prepared calls still to run, and the calls started; a resumed turn never re-runs a hook or a finished call |
+| P6-D17 Claim leases | A `claim_leases` row per held key with a holder token unique to the acquisition and an expiry; released by deleting it; a holder's writes under the key check its token in their transaction |
+| P6-D18 Orphans | On resume, a child of the run still `running` ends `cancelled`, its pending interruptions decided `cancel`. A run with a plan, or given a caller's `budget_lease`, is not resumable in increment 1 |
+| P6-D19 Milestones | M55 run leases and deciding across `Runner`s (example 46); M56 claim leases; M57 the paused turn and `Runner.resume` (example 47); M58 the exit signal (example 48) |
+
+#### M55: run leases and deciding across Runners
+
+- FR-191: **Run leases** (P6-D5, P6-D13, P6-D14). Migration `0029` adds `owner TEXT` and `lease_expires_at TIMESTAMPTZ` to `runs`, both null by default.
+  - **Taken:** a `Runner` with a Postgres store writes its owner and `lease_expires_at = now() + lease_seconds` in the same transaction as the run's row (FR-11). An owner is `host:pid:start`, the `Runner`'s id and a token fresh for each acquisition, so a `Runner` that takes a run again, by resume, never shares an owner value with its earlier hold.
+  - **Renewed:** the renewer (P6-D14) holds the ids of the runs it drives and, every third of `lease_seconds`, sets `lease_expires_at = now() + lease_seconds` in one statement `WHERE run_id = ANY(held) AND owner = it AND status = 'running'`; a held run its statement no longer returns has been taken over. A run's id leaves `held` when it ends, stops silently or detaches, before its task ends. A lease that lapsed while still owned is simply renewed: a database blip or a suspended machine does not end a run.
+  - **Owned writes:** exactly these store writes of a leased run carry `AND runs.owner = me` in their statement, reading the run's row `FOR SHARE`, so none commits after a claim that replaced the owner: its events, its messages, its `paused_turns` row and updates, the interruptions it records, the decisions it writes as the run (`cancel`, `expiry`), its budget columns and its terminal row. A write that matches nothing means the run was taken over. Writes made by tools, the workspace manager, reapers, artifacts, the ledger and evidence stores, plan rows and telemetry are not conditioned, declared: a taken-over run is stopped before its next owned write, not before every write.
+  - **Checked before acting:** the run confirms its lease (`UPDATE runs ... WHERE owner = me RETURNING`) after its approval wait ends and before each prepared call's step 6.
+  - **Lease lost:** the renewer, an owned write matching nothing, or the check before acting sets a silent stop on the run's `RunControl`. The run's model call, tool calls, workspace commands, MCP calls and children are cancelled; nothing more is written: no `cancel` decisions, no TOOL message, no `RunCancelled`, no terminal row, no workspace removal. `RunHandle.result()` and `Runner.run()` raise `RunLeaseLost` naming the new owner; this amends FR-1's total boundary and NFR-17, since the run stays `running` under its new owner. The window between the check and a call's step 6 is declared.
+  - **Cleared:** the terminal write sets `lease_expires_at` null. The renewer's statement matches only `status = 'running'` rows with a lease, so a renewal racing the terminal write never restores a lease.
+  - **Stopped:** the renewer stops with `Runner.aclose()`, or when the `Runner` is collected (NFR-39).
+  - **Refused:** `lease_seconds` not a finite `int` or `float` from 5 to 3600, or a `bool`, raises `ValueError` at construction.
+  - **The in-memory store** takes no lease; its runs stay bound to their `Runner` as before.
+- FR-192: **Deciding across `Runner`s** (P6-D15). Amends FR-115's refusals, FR-116's crash bullet and P4-D14's "cannot be decided".
+  - **On Postgres,** `Runner.decide` and `respond` decide any pending interruption, in the caller's tenancy, of a `running` top-level run, whether or not a wait of their own `Runner` holds it. A live owner's wait finds the decision at its next re-read, at most 5 s on. An interruption of a child, or of a run that has ended, raises `InterruptionNotWaiting` unless a wait of this `Runner` holds it.
+  - **On the in-memory store,** `InterruptionNotWaiting` stays as today.
+  - **The order of checks** is FR-115's, with the waiting check replaced by these, and, for `respond`, the kind and the form's validation before any write.
+  - **Expiry by the database's clock:** on Postgres, `expires_at` is computed by the database when the interruption is inserted and read back for its event, and compared by the database. An interruption past it with no decision is decided `reject`, source `expiry`, by whichever of the run's wait, `decide`, `respond` or `resume` finds it first, in a statement that inserts only `WHERE expires_at <= now()`; the unique decision per interruption keeps it one row. `Runner.interruptions` only reads. A `decide` or `respond` that finds it expired writes that `expiry` decision and raises `InterruptionExpired`, on both stores, the in-memory one by the process's clock. This amends FR-115's "recording nothing" and FR-116's "decided by the waiting run". A resume does not restart an interruption's expiry.
+  - **`InterruptionView`** gains `owner_live: bool`, true while the run's lease is unexpired; `waiting` keeps its meaning, a wait in this `Runner`.
+- FR-193: **Planned stops** (P6-D10). Amends FR-151 and NFR-44 for a leased top-level run with a `paused_turns` row. Every other stop, and every other run, is unchanged: cancelling `Runner.run`'s caller, a timeout around it, an event loop shut down without `aclose()`, and a collaborator's `CancelledError` still end a run `cancelled` (FR-50, NFR-17, P4-D14).
+  - **Detached by `aclose()` only:** `aclose()` signals each such run, thread-safely, as `RunControl.request` is (it may run off the run's loop). The run takes FR-191's silent stop, its id leaves the renewer's `held`, and its task ends; its lease lapses within `lease_seconds`, during which it is listed `owner_live` and not resumable, declared. `RunHandle.result()` and `Runner.run()` raise `RunDetached`, an `AgentSDKError`; the run stays `running` and resumable. This amends NFR-17 for a detached run only.
+  - **Writes nothing:** for a detached run each cancellation write is suppressed: `cancel` decisions, the cancelled TOOL message, `ToolCalled` events of calls cut off, `RunCancelled`, the terminal row, `WorkspaceCommandEnded` for the command `aclose()` kills, and the workspace's removal. Its children end `cancelled` on their own rows as today, with nothing written on the parent's stream.
+  - **The workspace:** a command still running is killed, and that call stays in `started` (FR-196). The workspace, its volume and its snapshots are kept: the manager keeps the ids of spared workspaces and of their snapshots (its snapshot map gains the workspace id), and its closing sweep of the `Runner`'s labelled resources skips them. An egress workspace's proxy and network are removed through a new provider operation, `stop_egress(handle)`, to be started again on reattachment (FR-199). Every other workspace is removed as FR-151 states.
+  - A run that loses its lease or ends releases its workspace slot; a detached run's space is forgotten without removal, freeing its slot.
+- FR-194: **Example 46** (`scripts/46_leases.py`), with a scripted model and `FakeProvider`. Its `--offline` mode, which the distribution test runs without a database within 240 s, proves the in-memory refusals (`RunNotResumable`, `InterruptionNotWaiting`) and prints that the rest needs Postgres; `--postgres`, given `DATABASE_URL`, runs the whole: two processes on one store; the second lists the first's pause with `owner_live` true, decides it, and the first, still alive, continues within 5 s; the first is stopped and its next pause is listed with `owner_live` false once its lease lapses; a run whose owner the example replaces in the store stops with `RunLeaseLost` and writes nothing after; a paused run whose `Runner` is closed with `aclose()` detaches, raises `RunDetached`, and is resumable once its lease lapses, while a paused run whose `Runner.run` caller is cancelled ends `cancelled` as before. Each check names its subject with a store witness (KNOWLEDGE-1afcf6b2).
+
+#### M56: claim leases
+
+- FR-195: **Claim-locks on leases** (P6-D8, P6-D17), settling C6 and FR-95's dead holder. Amends FR-95's lock mechanism and FR-98 C1's wording. Migration `0030` adds `claim_leases(lock_key TEXT PRIMARY KEY, holder UUID, expires_at TIMESTAMPTZ)`.
+  - **Taking:** `INSERT ... ON CONFLICT (lock_key) DO UPDATE ... WHERE claim_leases.expires_at < now()` takes a free or lapsed key under a fresh holder token; a waiter polls as today, with no connection held between polls.
+  - **Holding:** the renewer (P6-D14) renews the holder's lease while its operation runs, never past the operation's own bound (its tool timeout, FR-95; a tool with no timeout is renewed while its operation runs). No pooled connection is held for the hold (C6).
+  - **Releasing:** the row is deleted `WHERE holder = mine` when the operation ends.
+  - **Writes under the key** (`record_claim`, a fetch's cache write) check, in their own transaction, `SELECT ... FROM claim_leases WHERE lock_key = ... AND holder = mine AND expires_at > now() FOR SHARE`, so a lapsed holder fails even before its key is retaken, and a taker waits for the write in progress. The token reaches them through the `LedgerStore` and `EvidenceStore` calls the claim-lock makes. A stale holder's write is refused with `ClaimLeaseLost`, keeps nothing, and counts as one of FR-98's attempts.
+  - **A dead holder's row** stays until its key is taken again; tests that kill holders delete their rows by recorded key (AC-44).
+  - **Unchanged:** FR-95's keys, which already carry the tenancy (NFR-25), the in-process asyncio lock per key, FR-98's attempts and budget, and what a waiter takes from the holder.
+
+#### M57: the paused turn and `Runner.resume`
+
+- FR-196: **The paused turn** (P6-D16). Migration `0031` adds `paused_turns(run_id, tenant_id, project_id, sequence_no, finished JSONB, prepared JSONB, started JSONB, created_at)`, its run key referencing `runs` with `ON DELETE CASCADE`; `sequence_no` is the paused assistant message's.
+  - **Written atomically:** one store call writes the pause's interruptions and its `paused_turns` row in one transaction. If that call fails, every call of the turn awaiting approval is `check_failed` (NFR-30) and nothing of the pause is kept.
+  - **`finished`:** each call of the turn with an outcome, by position, whether it ran or was refused at steps 1 to 5: its `ToolResult` with its provenance, as the TOOL message will hold it.
+  - **`prepared`:** each call still to run, by position: its post-hook `ToolCall`, and the interruption that holds it, if any.
+  - **`started`:** once a prepared call has its concurrency slot and before its step 6, its position is added; when it ends, its result moves to `finished`. Each update is an owned write (FR-191).
+  - A turn whose approvals are all decided by standing decisions still writes its row. The row is removed in the transaction that appends the turn's TOOL message. Children, in-memory runs, runs with a plan and runs given a caller's `budget_lease` write none, so they keep today's cancellation and are never stranded unresumable (P6-D18). `PostgresSessionStore.append` returns the message's `sequence_no`.
+- FR-197: **`Runner.resume(run_id, agent, config)`** (P6-D2, P6-D6, P6-D11). Returns a `RunHandle` of the resumed run.
+  - **Refused, `RunNotResumable` naming the reason, before any row is written:** an in-memory store; an unknown run or one outside the caller's tenancy (`unknown`, naming no other tenant's run); a run that has ended; a child (P6-D7); a run with a plan (`plan_versions` rows) or given a caller's `budget_lease` (its manifest's `budget_reservations` naming a node other than the single run's) (P6-D18); a run with no `paused_turns` row; a live lease; and a mismatch with the run's manifest or row in `agent_spec_hash`, `instructions_hash`, `model_id`, the non-MCP entries of `tools_sent`, the workspace record (provider included, so another provider is refused), `budget_policy`, `gate_policy`, `mcp_servers`, `max_output_tokens`, `reasoning_effort`, `scheduler_limits`, `approval_timeout`, `role_turns`, `max_turns` or `principal_context`. A `RunConfig.context_policy` is not in the manifest and cannot be compared, declared. MCP tools are compared through `mcp_servers` and, per approved call, its `tool_hash` (NFR-36); no connection is opened before the claim.
+  - **Claimed:** one `UPDATE runs SET owner = me, lease_expires_at = now() + lease_seconds WHERE run_id = ... AND status = 'running' AND lease_expires_at < now() RETURNING`, so of two `Runner`s resuming at once exactly one proceeds; the other gets `RunNotResumable('claimed')`. A row with no lease (written before M55) has no `paused_turns` row, so it is refused before the claim.
+  - **Rebuilt:** history from `messages`; the event sequence continues (FR-18); spend and usage from the run's `ModelCalled` and `WorkspaceCommandEnded` events plus each child's, summed from the child's own events, an unknown cost staying unknown (NFR-11, NFR-23); the run's `BudgetGovernor` is built as `_budgeted` builds it and charged with that spend, so the budget resumes where it stood (FR-172, FR-184); the delegation task count from its children's rows; turns as the highest `turn` in its `ModelCalled` events. The compactor starts afresh from the stored history, which holds any summary message; its counters restart, declared.
+  - **Orphans** (P6-D18): the claim statement also takes the run's children still `running`, so the resumer owns them; each ends `cancelled`, its pending interruptions decided `cancel`, written as their owner. Their workspaces are reaped by the owner rule.
+  - **New names:** `RunNotResumable`, `RunLeaseLost`, `RunDetached` and `ClaimLeaseLost` are `AgentSDKError`s; `OutcomeUnknown` and `WorkspaceLost` are tool error types; `RunResumed` and `ToolOutcomeUnknown` join `EventType`, their payloads documented with it.
+  - **Emits `RunResumed`** with the previous owner, the new one, and the pending interruption ids. The resumed handle's stream starts there, and telemetry opens a new `invoke_agent` span for it. The manifest is not rewritten.
+  - **The turn continues** from its `paused_turns` row: the pending decisions are awaited as today's wait does, standing decisions included, and overdue ones decided `expiry` (FR-192). Then the prepared calls run in issue order (P4-D13), no `before_tool` hook re-run, an approved MCP call's `tool_hash` re-checked (NFR-36), and the turn's TOOL message holds every result in position. An idempotent started call that runs again runs its `after_tool` hook again.
+- FR-198: **Unknown outcomes** (P6-D3, P6-D9). `ToolSpec.idempotent` defaults to `False` (amends FR-4). The SDK's read-only tools that relied on the old default (the host file readers, `fetch_url`, web search) declare `True`; its writing tools that relied on it (`record_claim`, `supersede_claim`, the orchestrator's plan tool) become `False`. `idempotent` is not in a tool's `schema_hash`, so a resume re-supplying a tool declared differently is not refused, declared. A call in `started` of a tool not idempotent is never run again: its result is a tool error of type `OutcomeUnknown`, "this call was started before the run's process stopped; it may or may not have happened", and a `ToolOutcomeUnknown` event names it. An idempotent tool's started call runs again.
+  - **Input requests** (P6-D7): an `additional_user_input` or `external_tool_input` interruption still pending when its run is resumed is decided `cancel`, source `cancel`, and its call is `OutcomeUnknown`.
+- FR-199: **The workspace on resume** (P6-D4, P6-D12).
+  - **Spared:** reaping skips a workspace whose run is `running` with a `paused_turns` row, as the run's store reads it. A `Runner` with no store, or another store, reaps as today; declared. A pause nobody resumes keeps its workspace until its run ends, declared; increment 2's recovery ends such runs.
+  - **Reattached:** on resume the run's workspace is found by its `agentsdk.workspace` label from its `workspaces` row. If the provider still has it, it is adopted into this `Runner`'s workspaces, taking a slot, so its `aclose()` and leases cover it; an egress workspace's proxy is started again, and FR-162's records continue. Reaping skips it while the run's lease is live.
+  - **Lost:** if the provider no longer has it, the run gets a fresh workspace from its spec. Each prepared call of a workspace tool (FR-146), approved or not, fails with a `WorkspaceLost` tool error, and the model's next turn is told, in a user message the SDK writes, that the workspace was lost and started again.
+  - **Declared:** a resume on another host finds no workspace there and starts fresh; the original host's volume is reaped by that host's next `Runner` once the run has ended. Snapshots are restorable by the application as FR-169 states; resume restores none.
+- FR-200: **Example 47** (`scripts/47_durable_pauses.py`), its `--offline` mode as example 46's, and on Postgres with `FakeProvider` and with Docker. A gate test also resumes, in one process, a run paused by another `Runner` sharing one `FakeProvider`, as the reattach branch's witness off Docker. The example: a process pauses a delegating general agent on a spawn approval and on a `run_command` approval, with an earlier batch already run, and is killed; a second process lists the pauses (`owner_live` false), decides them, resumes the run with the same spec, and the run completes with the earlier batch's results kept in position and its spend continuous. On Docker the workspace is reattached with its files; on `FakeProvider`, whose workspaces die with their process, the lost-workspace branch is the witness. A resume with a changed spec, a changed configuration, a child, an in-memory store, and a live lease is each refused. Each check names its subject with a store witness and fails when the subject never happened.
+
+#### M58: the exit signal
+
+- FR-201: **The exit signal** is a test and an example. `scripts/48_durable_contention.py`, its `--offline` mode as example 46's, runs general agents of two tenancies in several processes on one Postgres store, their starts shuffled with random delays; processes are killed at random points while runs are paused, while prepared calls run, while a claim lease is held, and while leases are renewed. The checks:
+  - every pause killed with its process is decided and resumed by exactly one other process, and each resumed run completes once;
+  - no call of a tool not idempotent runs twice, and every call cut off is reported `OutcomeUnknown`;
+  - the results of a paused turn's earlier calls survive, in position;
+  - a live owner's run is never taken over, and a run whose owner the example replaces in the store writes nothing after;
+  - a killed claim holder's key is taken after its lease lapses, and its stale write is refused;
+  - spend after resume continues from before, within one call per running agent of its ceiling;
+  - nothing of one tenancy is listed, decided or resumed by the other;
+  - after every process ends, no workspace of a run that ended remains, and, on Docker, no workspace of a paused run was reaped.
+  - **Checked against the store, the provider and each process's own output,** each check naming its subject with a witness independent of the property (KNOWLEDGE-1afcf6b2): ten times on `DockerProvider` before review, and on `FakeProvider` in the gates, under DECISION-a00773b0 and DECISION-a7d6a1f5.
+
 ## Non-functional requirements
 
 - NFR-1: Provider-agnostic. Switching between `openai.*`, `bedrock.*`, `azure.*`, and `vertex_ai.*` models is a configuration change only — no SDK source file changes, no new adapter.
@@ -1378,6 +1521,16 @@ P5A-D19 to P5A-D22 are defaults this specification proposes, approved with it.
 - NFR-52: The preset stays provider-agnostic (NFR-1): its instructions, tools and defaults name no provider, model or provider-specific feature, and it runs on any registry model whose context window is known.
 - NFR-53: A run that does not name `delegate_task` behaves exactly as it did before M52: the same requests, events, rows and manifest. So does an orchestrator's plan, whose governor gains `reserve_child` but none of whose reservations change. The only exception is the general preset's instruction version and its `agent_spec_hash` (FR-186). Increment 2 adds no migration and no runtime dependency (NFR-51).
 - NFR-54: A spawn never widens what its parent may reach. A child has its parent's tenant, project and principal, egress no wider than its own spec's, no host path, and only the files its call named.
+- NFR-55: A run that never pauses behaves as it did before M55: the same requests, events, messages and manifest. On Postgres its `runs` row also carries `owner` and `lease_expires_at`, and FR-191's owned writes are conditioned on its owner; on the in-memory store nothing changes. Claim-locks keep FR-95's keys, waits and results. The existing tests pass, with only these edits, each listed in the review prompts:
+  - `tests/conftest.py`'s `_TRACKED` gains `paused_turns` (by `run_id`) and `claim_leases` (by `lock_key`) (AC-44, NFR-16);
+  - `tests/test_general_preset.py`'s last-migration assertion;
+  - `tests/test_distribution.py`'s `EXPECTED_EXAMPLES` gains three entries (examples 46 to 48), whose `--offline` modes its offline-run test runs as FR-194 states;
+  - FR-195's claim-lock tests coupled to the advisory lock or to holding a pooled connection: `tests/test_claim_lock.py`'s two-process tests, `tests/test_gate_carried.py`'s C6 and lock-space tests, `tests/test_claim_lock_followup.py` and `tests/test_w2_window.py`;
+  - `tests/test_approvals.py`'s expired `decide`, which now records its `expiry` decision (FR-192).
+- NFR-56: At most one process drives a run. A run is taken over only by FR-197's single claim after its lease lapsed, FR-191's owned writes are conditioned on its owner, and an owner that finds itself taken over stops its work and writes nothing more; proved under contention, with processes killed, on Postgres. The window between a lease check and a call's step 6, and the writes FR-191 leaves unconditioned, are declared.
+- NFR-57: A resumed run never repeats a side effect it may already have caused: no finished call and no `before_tool` hook runs again, and a started call of a tool not idempotent is reported `OutcomeUnknown`, never re-run (P6-D3).
+- NFR-58: Durability never crosses tenancy. Listing, deciding, resuming, reattaching a workspace and taking a claim lease are each confined to the caller's tenant and project, and a refusal never names another tenancy's run (NFR-2, NFR-25).
+- NFR-59: Phase 6's first increment adds no runtime dependency (NFR-6). Leases, the renewer and holder tokens use PostgreSQL and the standard library.
 
 ## Constraints
 
@@ -1399,12 +1552,12 @@ P5A-D19 to P5A-D22 are defaults this specification proposes, approved with it.
 - No verification raises trust or clears taint, and no paraphrase is merged (P3-D15, P3-D16). Calibration suggests and never applies a threshold (P3-D19); an automatically adapting threshold waits for governed learning (I-23).
 - No MCP or tool catalog before Phase 4's second increment, and no credential brokering, OAuth client, or tenant-scoped skills and instruction bundles before its third (P4-D1, P4-D16); the approval manager is Phase 4's first.
 - Phase 4's second increment has no HTTP+SSE transport, no sampling, roots or logging (all deprecated in MCP 2026-07-28), no tasks extension, no server discovery from a registry, and no sandbox for a stdio server (Phase 5). It publishes no agent as an MCP server (after Phase 4). Phase 4 approves tool calls only: no approval of a plan, a message or a claim's trust in increment 1, and no standing decision outlives its run (P4-D7).
-- A paused run resumes only in the `Runner` that paused it; restart-surviving resume and recovering a run paused at a crash are Phase 6 (P4-D2, P4-D14, ADR-29).
+- A paused run resumes only in the `Runner` that paused it; restart-surviving resume and recovering a run paused at a crash are Phase 6 (P4-D2, P4-D14, ADR-29). Phase 6's first increment makes a top-level run paused on a tool approval resumable by any `Runner` on its Postgres store (FR-191 to FR-200); a child's pause, a run that was running at a crash, and the in-memory store stay bound to their process (P6-D1, P6-D7).
 - Phase 4's first increment ships no delete, move or patch tool, and its write tools create no directories (P4-D10).
 - Phase 5's first increment has no stdio MCP server inside the sandbox, no snapshot, no compute cost in budgets and no network for a workspace, not even by allow list (increment 2, P5-D1); no browser or computer-use tool (after increment 2); no microVM provider (ADR-09 amended, P5-D2). It never pulls or builds an image, runs no Windows container and offers no GPU. A workspace does not survive its `Runner`, except as debris reaping removes; resuming one is Phase 6.
 - Phase 5's second increment has no browser or computer-use tool (specified once it exists, P5-D16), no model tool for snapshots, no egress but HTTPS through the proxy to exact names, and no microVM provider.
 - No sandbox or workspace (Phase 5).
-- No durable interruptions, replay, or idempotency (Phase 6).
+- No durable interruptions, replay, or idempotency (Phase 6). Phase 6's first increment makes top-level tool approvals durable and makes `ToolSpec.idempotent` default to `False` (P6-D9); recovering a run that was running, idempotency keys, and replay are its second increment (P6-D1).
 - No context compaction in the first increment. The owner moved it from Phase 7 to Phase 2's second increment on 2026-09-14.
 - M14 exports a minimal span tree and no content; the full OpenTelemetry mapping and compatibility enforcement stay in Phase 8.
 - M15 measures; it builds no general-agent capability. A general-agent preset and a model-driven autonomous mode alongside the DAG are Phase 5A (owner, 2026-09-14): the preset is its first increment, above; the autonomous mode its second.
@@ -1770,6 +1923,13 @@ found the defects, turned into assertions.
 - AC-111: FR-188 and FR-189: every delegation task's checker accepts its good outcome and rejects its bad and tricky ones; each row reports whether its run delegated and how many children it ran; the report covers every task three times on each arm, with the preset's final version.
 - AC-112: FR-190, the exit signal: example 45 holds every check ten times on `DockerProvider`, its starts shuffled with random delays, and the gates hold it on `FakeProvider`. Each check fails without its subject: a test removes, in turn, the child's reservation check, the files bound, the child's lack of the delegation tool, the spawn's approval, the tenancy filter, and the cancellation of children, and each removal fails the check that names it.
 
+### Phase 6, increment 1
+
+- AC-113: FR-191 to FR-194, on Postgres: a run's row carries its owner and a lease renewed while it lives, renewed again after lapsing while still owned, and cleared at its terminal write, never restored after it; a run whose owner is replaced stops its work with `RunLeaseLost` from `result()` and `Runner.run()`, and none of its owned writes lands after; any `Runner` in the tenancy decides a live owner's pause and the owner continues within 5 s; an overdue interruption is decided `expiry` once, by the database's clock, whoever finds it first, and `Runner.interruptions` writes nothing; `aclose()` detaches a paused run with nothing written, raises `RunDetached`, drops it from the renewer so its lease lapses, spares its workspace and snapshots and removes the rest, while a cancelled `Runner.run` caller, a timeout, a loop shut down without `aclose()` and `RunHandle.cancel()` still end it `cancelled`; a run resumed by the `Runner` that held it before gets a fresh owner value; each refusal raises before anything is written; example 46 holds every check, and each fails without its subject.
+- AC-114: FR-195: a claim lease is taken by one holder at a time across processes, holds no pooled connection, lapses when its holder's process dies, and is never held past its operation's bound; a lapsed holder's write is refused `ClaimLeaseLost` whether or not its key was taken again, keeps nothing and counts as an attempt; 32 concurrent holders on a pool of fewer connections all complete (C6); FR-95's and FR-98's tests pass with only NFR-55's listed edits.
+- AC-115: FR-196 to FR-200, on Postgres, with `FakeProvider` and on Docker: a killed process's paused run is resumed by another with the same spec and configuration and completes, its paused turn's finished results kept in position, no `before_tool` hook or finished call run again, its spend (its children's included), turns and task count continuous; its workspace is reattached with its files (on Docker, and in one process on `FakeProvider`), and a lost one fails its prepared workspace calls `WorkspaceLost` with the model told; a started call of a tool not idempotent is `OutcomeUnknown` and an idempotent one runs again; a pending input request is decided `cancel`; an orphaned child is taken and ends `cancelled`; of two resumes at once exactly one proceeds; each refusal of FR-197 raises before any row is written; a paused run's workspace is never reaped by a `Runner` on its store; example 47 holds every check, and each fails without its subject.
+- AC-116: FR-201, the exit signal: example 48 holds every check ten times on `DockerProvider`, its starts shuffled and its processes killed at random points, and the gates hold it on `FakeProvider`. Each check fails without its subject: a test removes, in turn, the lease check on resume, the claim, the renewer, the owner condition on writes, the lease check before a call's step 6, the `started` record, the atomic pause write, the holder check on claim writes, the claim lease's renewal, the paused turn's record, the outcome-unknown rule, the spec and configuration comparison, the `WorkspaceLost` rule, the orphans' cancellation, expiry by the database's clock, `aclose()`'s detach and its write suppression, the renewer dropping a detached run, `aclose()`'s workspace exemption, the reaping exemption, and the tenancy predicate on listing and resuming, and the check it guards fails.
+
 ## Risks
 
 - **A published history publishes every file ever committed.** Removing a file from the tree does not remove it from history, so an exclusion applied only to the current tree publishes the excluded file anyway. Mitigation: decide what is published per commit, not per tree, before the first push.
@@ -1812,6 +1972,8 @@ found the defects, turned into assertions.
 - **A tracer provider's shutdown can block exit** for up to 30 s behind a blocking exporter. Mitigation: example 13 shuts its provider down with a timeout.
 
 ## Open questions
+
+- Draft 2026-11-12, for the owner: Phase 6's first increment is specified above as FR-191 to FR-201, NFR-55 to NFR-59 and AC-113 to AC-116, from the owner decisions P6-D1 to P6-D12 (DECISION-9b3436d4, DECISION-83b1d80a, DECISION-a52cd804) and the defaults P6-D13 to P6-D19 proposed with it. Choices beyond the decisions, for the owner: the renewer is a daemon thread (P6-D14); a lease-lost run raises `RunLeaseLost` from `result()` and `Runner.run()` rather than gaining a status (amending FR-1 and NFR-17); `Runner.aclose()`, and nothing else, detaches a paused run rather than cancelling it, its handle raising `RunDetached` (owner, after the third review); `decide` and `respond` on an expired interruption now record its `expiry` decision; new API `InterruptionView.owner_live` and the events `RunResumed` and `ToolOutcomeUnknown`; children and orchestrated runs stay process-bound; and the window between a lease check and a call's step 6, and the writes FR-191 leaves unconditioned, are declared, not closed. The first draft's read-only review (9 blocking, 10 should-fix) is answered in DECISION-a52cd804; the second's (4 blocking, 10 should-fix) in DECISION-aad8d41c; the narrow third's (3 blocking, 5 should-fix, all in the detach rule) in the revision recorded after it.
 
 - Second draft 2026-10-18, for the owner: Phase 4's second increment is specified above as FR-122 to FR-135, NFR-34 to NFR-39 and AC-89 to AC-94, from P4-D16 to P4-D27 (DECISION-eb739963, DECISION-23aa8fd0, DECISION-b91d2e0d), the study KNOWLEDGE-07544107, and, after the read-only review of the first draft, P4-D28 to P4-D31 (DECISION-2f4fb823, KNOWLEDGE-9593410e). Choices it makes beyond those decisions:
   1. **Results are untrusted even from a `trusted` server.** `trusted` affects only how annotations are read.

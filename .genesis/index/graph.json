@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "project": "agent-sdk",
-  "revision": "2a26790f20e6d33d2538aef643bd2baaa687e896",
-  "sourceHash": "6227fd4fb10ebbb7abdbcbf4615280501fda6e72c184ed854e262f0ffe8415ad",
+  "revision": "5c29c2d6ba8f109c3362a0b17e5ef82b331485a1",
+  "sourceHash": "75bd0eabeff198cc4c1bc6deada6fe68e53c5a07fb4464ef20c1ebeef1b4cb6b",
   "provenance": {
     "tool": "genesis-graphizer",
     "method": "static-analysis",
@@ -33,7 +33,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/api.py"
       },
-      "contentHash": "c65515ad507bec42e4e0b9f59855d61ad963e74940a4ed22e30c627dd40b51ad"
+      "contentHash": "53b7f652a6eea286a32c64892362f0466a55187a3b260a3fadf1a9c33ead1cef"
     },
     {
       "id": "file:agentsdk/artifacts.py",
@@ -59,7 +59,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/budget.py"
       },
-      "contentHash": "25ba89e16637fdbfa6e712d7929dd3656fcb226468331c1e128e7e69561e0bf0"
+      "contentHash": "15450bf2110798c409e96c9a88c128a8826af006069ed57270865e49979b6da1"
     },
     {
       "id": "file:agentsdk/builtin_tools.py",
@@ -164,6 +164,19 @@
         "source": "agentsdk/context.py"
       },
       "contentHash": "14fc87126b2e64157bff9ad08062f47f6dcc95125d63b161c8169d5a2e8be469"
+    },
+    {
+      "id": "file:agentsdk/delegation.py",
+      "type": "file",
+      "label": "agentsdk/delegation.py",
+      "path": "agentsdk/delegation.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "agentsdk/delegation.py"
+      },
+      "contentHash": "b63759af8bd6b2cac125524ac0a85142656439c3b4076458b3d98ea7f6513dc1"
     },
     {
       "id": "file:agentsdk/errors.py",
@@ -306,7 +319,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/loop.py"
       },
-      "contentHash": "76f8831d26b661ae3c254120c1a7f6559ea7d8a1211e9e9337be02d8f4cb6e12"
+      "contentHash": "4b171645a54f4b3665c6415e3a300e7be2e96a6b90161c2ffe43b7a01a351e84"
     },
     {
       "id": "file:agentsdk/manifest.py",
@@ -371,7 +384,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/orchestrator.py"
       },
-      "contentHash": "07521df1cad7fa6aae0639a46f15983fb056c0c86da5d31e28c2c77d97921cb8"
+      "contentHash": "10f84c138cb5899674279d1d55367447b74b921613e96631b0f1dc1276e4ad00"
     },
     {
       "id": "file:agentsdk/outcomes.py",
@@ -449,7 +462,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/presets.py"
       },
-      "contentHash": "fb0b3b0eef56e4d825d7982743f4066bba1858a56b3d0d667d8a6be7b225bb63"
+      "contentHash": "256687108e5495b7c7f436cf121852b9e8a860584bd61cd2147c7fdd75a00d6e"
     },
     {
       "id": "file:agentsdk/prices.py",
@@ -670,7 +683,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/workspace/manager.py"
       },
-      "contentHash": "e7124ebf0cbb265a05b5e30f34fef21ee845626b4381b7e2b303420885ad49d1"
+      "contentHash": "ac5e1e805ad43af6bc000da158264a8e43b368d1f8a2450db11fa2c6b194a886"
     },
     {
       "id": "file:agentsdk/workspace/owner.py",
@@ -709,7 +722,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/workspace/tools.py"
       },
-      "contentHash": "1ef62f2043938ac3da3b8a19aee6d482d74aac3d00812700214ac7cf95cf675f"
+      "contentHash": "1e83dd91978cfa7f9d7ffee27e74774ba20fdf713d314b4c8b59217090cd9698"
     },
     {
       "id": "file:conftest.py",
@@ -761,7 +774,46 @@
         "extractor": "filesystem",
         "source": "evals/adr12/arms.py"
       },
-      "contentHash": "ed75c171447a174ffc6f1c65765b3dfb85d03b6126eb6fef8936118963ef87a1"
+      "contentHash": "4251129a2cad35867c47adf4b8af7f677a4c837b71738ad718b76ea17856dab5"
+    },
+    {
+      "id": "file:evals/adr12/claude_driver.py",
+      "type": "file",
+      "label": "evals/adr12/claude_driver.py",
+      "path": "evals/adr12/claude_driver.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "evals/adr12/claude_driver.py"
+      },
+      "contentHash": "0eaacd0089752d6bea7c3af22552d68b1f80e41d848c15703b0c95810e803677"
+    },
+    {
+      "id": "file:evals/adr12/delegation.py",
+      "type": "file",
+      "label": "evals/adr12/delegation.py",
+      "path": "evals/adr12/delegation.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "evals/adr12/delegation.py"
+      },
+      "contentHash": "8586127256eeab7ee950845a7bb7ff772d7bb315a06cfe549c39c9aa9347496d"
+    },
+    {
+      "id": "file:evals/adr12/fetch_proof.py",
+      "type": "file",
+      "label": "evals/adr12/fetch_proof.py",
+      "path": "evals/adr12/fetch_proof.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "evals/adr12/fetch_proof.py"
+      },
+      "contentHash": "bc53472d481536951fd0dba57c99b031f73f248daee02554b6f6b3110500f132"
     },
     {
       "id": "file:evals/adr12/fixture/src/ledger.py",
@@ -813,7 +865,7 @@
         "extractor": "filesystem",
         "source": "evals/adr12/harness.py"
       },
-      "contentHash": "09600dddb4b7bcbe378d41cfb6caf7c25b1c27f6a43ddd004f5f73d6388ec945"
+      "contentHash": "8174a7be51af87873616ef8d34cf4285148a0f048b7d8bcd7fdabbdb257a05f8"
     },
     {
       "id": "file:evals/adr12/report.py",
@@ -826,7 +878,7 @@
         "extractor": "filesystem",
         "source": "evals/adr12/report.py"
       },
-      "contentHash": "bd57e5c295c5df00e1b6bfae8bb5cfdc5a0edcea0fd8148e2f5b3a40db9e05c3"
+      "contentHash": "cda54ca64e79fe32d6c602dda4420208db6dd391fed20c8ca6e6b8f4dd216374"
     },
     {
       "id": "file:evals/adr12/run_comparison.py",
@@ -839,7 +891,33 @@
         "extractor": "filesystem",
         "source": "evals/adr12/run_comparison.py"
       },
-      "contentHash": "fc382b48c561bce3b2af12f66bd33d1258dca268311333fa271b288937fb6e10"
+      "contentHash": "679dada43c95122ce8aa75aba675a1ca3f68ea33f30d174bf829e47d23c197f9"
+    },
+    {
+      "id": "file:evals/adr12/sandbox_arms.py",
+      "type": "file",
+      "label": "evals/adr12/sandbox_arms.py",
+      "path": "evals/adr12/sandbox_arms.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "evals/adr12/sandbox_arms.py"
+      },
+      "contentHash": "140c7d9658ab4264b3ca0adfd8131ac067c48d6af3622c61191936646670218f"
+    },
+    {
+      "id": "file:evals/adr12/sandbox.py",
+      "type": "file",
+      "label": "evals/adr12/sandbox.py",
+      "path": "evals/adr12/sandbox.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "evals/adr12/sandbox.py"
+      },
+      "contentHash": "fd7e4b8f592c0eac0c34f6a8f2ac35cabe8046a155c10f1ad485f369fcdb18e7"
     },
     {
       "id": "file:evals/adr12/tasks.py",
@@ -853,6 +931,19 @@
         "source": "evals/adr12/tasks.py"
       },
       "contentHash": "2d96b711b5fe1698a2870c13b1d821106973273b5ee43d3cda1c33f48910088d"
+    },
+    {
+      "id": "file:evals/adr12/tune.py",
+      "type": "file",
+      "label": "evals/adr12/tune.py",
+      "path": "evals/adr12/tune.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "evals/adr12/tune.py"
+      },
+      "contentHash": "2b1e812c7c08496659a1d9b38ae5c3f384330be744d30d79369ee9e58907295f"
     },
     {
       "id": "file:scripts/01_minimal_agent.py",
@@ -1401,6 +1492,45 @@
       "contentHash": "dbf528519937ac6e426db80868f3d874b4b7fe8b8932798fe20ccd938f5d6444"
     },
     {
+      "id": "file:scripts/43_general_contention.py",
+      "type": "file",
+      "label": "scripts/43_general_contention.py",
+      "path": "scripts/43_general_contention.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "scripts/43_general_contention.py"
+      },
+      "contentHash": "02fb87cd6d21fd24a4df39f1010b76ba36b9ede57d66d89a725338502bc8bd08"
+    },
+    {
+      "id": "file:scripts/44_delegation.py",
+      "type": "file",
+      "label": "scripts/44_delegation.py",
+      "path": "scripts/44_delegation.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "scripts/44_delegation.py"
+      },
+      "contentHash": "0dc1d37543a938f206482185a6cd001e582d306cfb600ce458d12b191c7fecc8"
+    },
+    {
+      "id": "file:scripts/45_delegation_contention.py",
+      "type": "file",
+      "label": "scripts/45_delegation_contention.py",
+      "path": "scripts/45_delegation_contention.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "scripts/45_delegation_contention.py"
+      },
+      "contentHash": "24dccb2af6e99a6a7954478e8624cd51a10d027ea2d8508e703c761307cf3d1f"
+    },
+    {
       "id": "file:tests/conftest.py",
       "type": "file",
       "label": "tests/conftest.py",
@@ -1451,6 +1581,45 @@
         "source": "tests/test_adr12_comparison.py"
       },
       "contentHash": "25fe3abf88713dfa79f80a80da9d71bc7f6a5209095087a472ae23b45b82923b"
+    },
+    {
+      "id": "file:tests/test_adr12_delegation.py",
+      "type": "file",
+      "label": "tests/test_adr12_delegation.py",
+      "path": "tests/test_adr12_delegation.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "tests/test_adr12_delegation.py"
+      },
+      "contentHash": "c51bbec465ad19354b156d8a40b8109839463483d0a7d77b26273d5ea01a478d"
+    },
+    {
+      "id": "file:tests/test_adr12_sandbox.py",
+      "type": "file",
+      "label": "tests/test_adr12_sandbox.py",
+      "path": "tests/test_adr12_sandbox.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "tests/test_adr12_sandbox.py"
+      },
+      "contentHash": "0f441d5737ffce41e3d8318b20f1fd38a007ca3d84b9ff9f3e89a87f9e16434b"
+    },
+    {
+      "id": "file:tests/test_adr12_tuning.py",
+      "type": "file",
+      "label": "tests/test_adr12_tuning.py",
+      "path": "tests/test_adr12_tuning.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "tests/test_adr12_tuning.py"
+      },
+      "contentHash": "5f64d7101e95150d6ba3bf23dca285d66963832a14190625cb1df3167fb904db"
     },
     {
       "id": "file:tests/test_agent_loop.py",
@@ -1515,7 +1684,7 @@
         "extractor": "filesystem",
         "source": "tests/test_budget.py"
       },
-      "contentHash": "39181501cc0690cf55d2730d479d1dcf3051a71b53ec04849e136a3303e5e668"
+      "contentHash": "9c7d9b0d9bf10ece577944060822a408b5bc827d27b991a19c14f52bdb33912d"
     },
     {
       "id": "file:tests/test_builtin_tools.py",
@@ -1661,6 +1830,32 @@
       "contentHash": "e3dfebb618b909735549c136421caf6d16e858bf640c240517e49d57c502f3de"
     },
     {
+      "id": "file:tests/test_delegation_contention.py",
+      "type": "file",
+      "label": "tests/test_delegation_contention.py",
+      "path": "tests/test_delegation_contention.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "tests/test_delegation_contention.py"
+      },
+      "contentHash": "bee4128ceb9035d86a18ed971ec6e63dfc95b7cc3aeb8f9b6b453344879eba28"
+    },
+    {
+      "id": "file:tests/test_delegation.py",
+      "type": "file",
+      "label": "tests/test_delegation.py",
+      "path": "tests/test_delegation.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "tests/test_delegation.py"
+      },
+      "contentHash": "58cb0dbd8d93958a3b606fac14110f4bf0a59fd9f4a6dcdba18ca9a3d9fe82a3"
+    },
+    {
       "id": "file:tests/test_distribution.py",
       "type": "file",
       "label": "tests/test_distribution.py",
@@ -1671,7 +1866,7 @@
         "extractor": "filesystem",
         "source": "tests/test_distribution.py"
       },
-      "contentHash": "eeda3e67be575eab434c7eb2d1b577f9350f902f7c67de31e92af5a2b0e77ea0"
+      "contentHash": "a2f232fabf1daf53c6f1cd0253ffacfe04c2ddf590163eefeaa6fc34884adf0f"
     },
     {
       "id": "file:tests/test_docker_provider.py",
@@ -1726,6 +1921,19 @@
       "contentHash": "08e45259ad045f6729abfd1bf714895b1c7c76379f5c44c14718f51250e33aff"
     },
     {
+      "id": "file:tests/test_general_contention.py",
+      "type": "file",
+      "label": "tests/test_general_contention.py",
+      "path": "tests/test_general_contention.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "tests/test_general_contention.py"
+      },
+      "contentHash": "6d52e0d04d6734df7495e74b9045896aa486d4b1b63b70cb9b8d613f54481a23"
+    },
+    {
       "id": "file:tests/test_general_preset.py",
       "type": "file",
       "label": "tests/test_general_preset.py",
@@ -1736,7 +1944,7 @@
         "extractor": "filesystem",
         "source": "tests/test_general_preset.py"
       },
-      "contentHash": "6cc3c68b3ade36563bc651bb1e7b515b801ca10fceb4fc8d44539a0dbab01abc"
+      "contentHash": "0db4a66f3926f775932b0f9329b877887810beaedd4ed1f8fffa35fa4600a40d"
     },
     {
       "id": "file:tests/test_golden_eval.py",

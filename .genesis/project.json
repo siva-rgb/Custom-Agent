@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-11-12T12:11:27.804Z"
+    "updated_at": "2026-11-13T07:21:55.115Z"
   },
   "policy": {
     "ponytail": "full",
@@ -23,19 +23,19 @@
     }
   },
   "lifecycle": {
-    "phase": "verify",
-    "status": "ready",
-    "active_task": null,
+    "phase": "build",
+    "status": "active",
+    "active_task": "M55-run-leases",
     "blocker": null,
-    "next_action": "Review completed work and choose the next bounded outcome."
+    "next_action": "Run the task pre-flight."
   },
   "commands": {},
   "workflow": {
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-11-09T12:23:32.438Z",
-      "source_hash": "fb8c28d9eb8f27bec009fb45bc11918daed2194c39b8019a00e6d51d612e1b1b",
+      "at": "2026-11-12T15:25:10.825Z",
+      "source_hash": "25c0a72916b6750bfdb0a67edf7fec775254d2cd6347301279964b64c1094dc8",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -53,6 +53,10 @@
         "AC-110",
         "AC-111",
         "AC-112",
+        "AC-113",
+        "AC-114",
+        "AC-115",
+        "AC-116",
         "AC-12",
         "AC-13",
         "AC-14",
@@ -251,8 +255,19 @@
         "FR-189",
         "FR-19",
         "FR-190",
+        "FR-191",
+        "FR-192",
+        "FR-193",
+        "FR-194",
+        "FR-195",
+        "FR-196",
+        "FR-197",
+        "FR-198",
+        "FR-199",
         "FR-2",
         "FR-20",
+        "FR-200",
+        "FR-201",
         "FR-21",
         "FR-22",
         "FR-23",
@@ -389,6 +404,11 @@
         "NFR-52",
         "NFR-53",
         "NFR-54",
+        "NFR-55",
+        "NFR-56",
+        "NFR-57",
+        "NFR-58",
+        "NFR-59",
         "NFR-6",
         "NFR-7",
         "NFR-8",
@@ -396,14 +416,14 @@
       ]
     },
     "plan_check": {
-      "at": "2026-11-09T12:23:33.454Z",
-      "source_hash": "0a24e04cc7d2a91ae5b32743d2c1468545752706ef405a61fb2ff491ca370af7"
+      "at": "2026-11-13T07:21:21.259Z",
+      "source_hash": "86445a34ef3f4841f2e8300d6b660b651cdcaf8d23ab7f7eac51f0327531da8f"
     },
     "plan_approval": {
       "human": "siva-rgb (owner)",
-      "reason": "Owner re-approved the unchanged Phase 5A increment 2 plan after the P5A-D20/FR-187 correction, 2026-11-09.",
-      "at": "2026-11-09T12:23:33.934Z",
-      "source_hash": "0a24e04cc7d2a91ae5b32743d2c1468545752706ef405a61fb2ff491ca370af7"
+      "reason": "Phase 6 increment 1 plan approved by the owner on 2026-11-13: M55-run-leases, M56-claim-leases, M57-durable-resume, M58-durable-contention, each with unit, regression and docker gates, high risk, independent review.",
+      "at": "2026-11-13T07:21:55.114Z",
+      "source_hash": "86445a34ef3f4841f2e8300d6b660b651cdcaf8d23ab7f7eac51f0327531da8f"
     }
   },
   "artifacts": [
@@ -429,6 +449,10 @@
         "AC-110",
         "AC-111",
         "AC-112",
+        "AC-113",
+        "AC-114",
+        "AC-115",
+        "AC-116",
         "AC-12",
         "AC-13",
         "AC-14",
@@ -627,8 +651,19 @@
         "FR-189",
         "FR-19",
         "FR-190",
+        "FR-191",
+        "FR-192",
+        "FR-193",
+        "FR-194",
+        "FR-195",
+        "FR-196",
+        "FR-197",
+        "FR-198",
+        "FR-199",
         "FR-2",
         "FR-20",
+        "FR-200",
+        "FR-201",
         "FR-21",
         "FR-22",
         "FR-23",
@@ -765,17 +800,22 @@
         "NFR-52",
         "NFR-53",
         "NFR-54",
+        "NFR-55",
+        "NFR-56",
+        "NFR-57",
+        "NFR-58",
+        "NFR-59",
         "NFR-6",
         "NFR-7",
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "fb8c28d9eb8f27bec009fb45bc11918daed2194c39b8019a00e6d51d612e1b1b",
+      "source_hash": "25c0a72916b6750bfdb0a67edf7fec775254d2cd6347301279964b64c1094dc8",
       "approval": {
         "human": "siva-rgb (owner)",
-        "reason": "Owner approved the correction of P5A-D20 and FR-187 on 2026-11-09 (child reservation recorded in the child manifest).",
-        "at": "2026-11-09T12:23:32.934Z",
-        "source_hash": "fb8c28d9eb8f27bec009fb45bc11918daed2194c39b8019a00e6d51d612e1b1b"
+        "reason": "Phase 6 increment 1 (durable pauses: FR-191 to FR-201, NFR-55 to NFR-59, AC-113 to AC-116) approved by the owner on 2026-11-13 after three read-only reviews (Fable 5.2, Sonnet, Fable 5.2 narrow) whose findings are answered in DECISION-a52cd804, DECISION-aad8d41c and DECISION-22344d9d; owner decisions P6-D1 to P6-D12, proposed defaults P6-D13 to P6-D19.",
+        "at": "2026-11-13T07:21:01.806Z",
+        "source_hash": "25c0a72916b6750bfdb0a67edf7fec775254d2cd6347301279964b64c1094dc8"
       }
     }
   ],
@@ -783,30 +823,38 @@
     {
       "id": "ASSUMPTION-bba5b3f6",
       "text": "PostgreSQL 16 is installed at C:/Program Files/PostgreSQL/16 and listening on localhost:5432, confirmed by an open socket. The superuser password is not yet known to this harness, so the Postgres connection string remains unresolved configuration.",
-      "status": "open",
+      "status": "superseded",
       "source": "port probe 2026-09-05",
-      "recorded_at": "2026-09-05T15:04:57.512Z"
+      "recorded_at": "2026-09-05T15:04:57.512Z",
+      "resolution": "Superseded by ASSUMPTION-6c8f0f59: the connection was resolved and the database has been used since M5.",
+      "resolved_at": "2026-11-12T12:39:30.000Z"
     },
     {
       "id": "ASSUMPTION-53240ce4",
       "text": "Docker Desktop is installed (29.6.2) but its daemon is not running, so container-based Postgres is not an available fallback without starting Docker first.",
-      "status": "open",
+      "status": "superseded",
       "source": "docker ps probe 2026-09-05",
-      "recorded_at": "2026-09-05T15:04:57.661Z"
+      "recorded_at": "2026-09-05T15:04:57.661Z",
+      "resolution": "Superseded: Docker Desktop has run the workspace and Docker gates since M39 (29.6.2).",
+      "resolved_at": "2026-11-12T12:39:30.000Z"
     },
     {
       "id": "ASSUMPTION-6c8f0f59",
       "text": "<db_name> exists on localhost:5432, owned by <db_user>, PostgreSQL 16.13. Verified by DDL round trip: CREATE TABLE, insert with gen_random_uuid(), jsonb read, DROP TABLE all succeed; public schema was empty beforehand. gen_random_uuid() is built in on PG13+, so no pgcrypto extension is needed for UUID primary keys. This supersedes the earlier assumption that Postgres credentials were unresolved.",
-      "status": "open",
+      "status": "validated",
       "source": "DDL probe 2026-09-06",
-      "recorded_at": "2026-09-06T07:01:45.960Z"
+      "recorded_at": "2026-09-06T07:01:45.960Z",
+      "resolution": "Validated: every Postgres gate since M5 has run against <db_name>.",
+      "resolved_at": "2026-11-12T12:39:30.000Z"
     },
     {
       "id": "ASSUMPTION-75110765",
       "text": "Two accepted M3 limitations, both reproduced by an independent reviewer and judged non-blocking. (1) _error_text catches only ValueError, so a 429 whose body is undecodable (verified with 6000-deep JSON) is classified ModelError rather than ModelRateLimited and is therefore NOT retried, deviating from FR-15. One-word fix, latent, needs a pathological body. (2) Redaction is asymmetric: a 4xx error body echoing the credential is redacted, but a 2xx body echoing it flows into message.content and reaches model context, contrary to NFR-4 read absolutely. Judged acceptable because error bodies routinely echo request context while success bodies do not, so the asymmetry tracks a real threat-model difference. Both should be closed when the file is next touched.",
-      "status": "open",
+      "status": "resolved",
       "source": "L4 review round 5, 2026-09-06",
-      "recorded_at": "2026-09-06T11:17:18.455Z"
+      "recorded_at": "2026-09-06T11:17:18.455Z",
+      "resolution": "Resolved in M9: _error_text catches every exception (a deep body no longer escapes as ModelError) and _scrub redacts success bodies too; both cite this assumption (agentsdk/providers/openai_compatible.py).",
+      "resolved_at": "2026-11-12T12:39:30.000Z"
     },
     {
       "id": "ASSUMPTION-b7463ca2",
@@ -2871,6 +2919,46 @@
       "status": "accepted",
       "source": "M54 round 1 review; scratchpad m54 mutate7.txt, docker_r1.txt, live45d.txt",
       "recorded_at": "2026-11-12T07:43:00.505Z"
+    },
+    {
+      "id": "DECISION-9b3436d4",
+      "title": "Phase 6 pre-flight 1: increment 1 is durable pauses, resumed from the store",
+      "text": "Owner decisions 2026-11-12 (P6-D1 to P6-D4). P6-D1: Phase 6 is specified in increments; increment 1 makes a run paused for approval or input survive a process restart (any Runner on the same store can list, decide and resume it, including a pause a crash interrupted), building on the existing interruption rows; crash recovery of running runs and idempotency follow in increment 2. P6-D2: a run is resumed from the store: Runner.resume(run_id) rebuilds it from Postgres (messages, events, manifest, interruption rows) within the caller's tenancy; no serialized RunState blob; the in-memory store keeps its current limits. P6-D3: a tool call whose outcome is unknown after a process died is never re-run: it is recorded outcome unknown and the model is told it may or may not have happened; a tool declared idempotent may be re-run. P6-D4: on resume a run's workspace is found by its labels and reattached if its container is alive; if gone, the run resumes with a fresh workspace and the model is told what was lost; snapshots can be restored. Out of scope: an approval surface (Stage 2); A10 / ASSUMPTION-b7463ca2 belongs to Phase 0/1 (DECISION-0e3ed41b).",
+      "status": "accepted",
+      "source": "owner answers 2026-11-12, Phase 6 pre-flight",
+      "recorded_at": "2026-11-12T13:01:29.730Z"
+    },
+    {
+      "id": "DECISION-83b1d80a",
+      "title": "Phase 6 pre-flight 2: leases, verified re-supply, top-level approvals, claim-locks on leases",
+      "text": "Owner decisions 2026-11-12 (P6-D5 to P6-D8), after a read-only survey of today's pause mechanics (verified first-hand: a paused turn's earlier results live only in memory, loop.py:375-380; reap removes a dead owner's workspaces regardless of keep, manager.py:1334-1343; waiting is per Runner instance, api.py:576). P6-D5: each run row gets an owner and a lease its process renews by heartbeat; a paused run may be taken over only once its lease has lapsed or its owner released it, by one atomic claim, so two Runners never both resume it. P6-D6: Runner.resume(run_id, agent, config) takes the same AgentSpec and RunConfig from the caller, checked against the stored agent_spec_hash, instructions_hash and tools_sent; any mismatch is refused. P6-D7: increment 1 makes tool approvals of top-level runs durable, delegation spawn approvals included; an MCP input request cannot survive (its server session dies with the process), so after a crash it is decided cancel and its call is outcome unknown; a child paused inside a parent's run_plan or delegate_task is refused for now. P6-D8: claim-locks move onto the same lease mechanism in increment 1, closing C6 (no lock holds a pooled connection) and FR-95's hung holder (its lock expires). Following from P6-D1 to P6-D4 without a separate decision: a turn's finished results are recorded at the pause; a paused run's workspace is spared from reaping until its pause expires; overdue expiry decisions are written when a run is listed or resumed; spend is rebuilt from ModelCalled events.",
+      "status": "accepted",
+      "source": "owner answers 2026-11-12, Phase 6 pre-flight round 2",
+      "recorded_at": "2026-11-12T14:29:00.075Z"
+    },
+    {
+      "id": "DECISION-a52cd804",
+      "title": "Phase 6 pre-flight 3: after the draft's read-only review",
+      "text": "Owner decisions 2026-11-12, answering the read-only review of the first Phase 6 draft (Fable 5.2: 9 blocking, 10 should-fix; B2, B5, B7 verified first-hand). (a) ToolSpec.idempotent's default flips from True to False (amends FR-4), so an undeclared tool is never re-run after an unknown outcome; nothing reads the flag today, and the SDK's own read-only tools declare True explicitly so their recorded values are unchanged. (b) No release flag on aclose(): a planned shutdown lets a paused run's lease lapse, and aclose() spares the workspace of a run paused with a paused_turns row so it can be reattached (amends FR-151, NFR-44). (c) Runner.resume also refuses a changed configuration: the workspace spec, budget policy, MCP servers, max_output_tokens, reasoning_effort, scheduler limits, approval_timeout, max_turns and principal must match the run's manifest and row. (d) When a paused run's workspace is gone at resume, approved calls that use the workspace fail with a WorkspaceLost tool error rather than running in the fresh one. Applied as the review's minimal repairs without a separate decision: started positions recorded before each prepared call's step 6 (B1); every store write of a run conditioned on its owner, a lease check before each prepared call, and a lease-lost run stops without writing (B3); a lapsed lease still owned is renewed, only another owner means lease_lost (B4); claim_leases in migration 0030 and paused_turns in 0031 (B5); the claim-lock test edits listed (B6); a resumed run's spend includes its ended children's, its turns are the highest turn recorded (B8); one atomic store write for a pause (B9); a holder token per acquisition instead of a fence number (S7); a resumed parent's children left running end cancelled, and orchestrated runs are refused (S10).",
+      "status": "accepted",
+      "source": "owner answers 2026-11-12; Phase 6 draft review",
+      "recorded_at": "2026-11-12T14:55:54.029Z"
+    },
+    {
+      "id": "DECISION-aad8d41c",
+      "title": "Phase 6 draft, second review answered",
+      "text": "The second read-only review (Sonnet, 2026-11-12; 4 blocking, 10 should-fix; ledger of round 1: 8 fixed, 11 partly fixed, none unfixed) is answered in SPEC.md without new owner decisions, R1, R4 and R12 verified first-hand (api.py:1017-1023 cancels the run when Runner.run's task is cancelled; test_distribution.py runs every example --offline with DATABASE_URL removed; builtin_tools.py:819/1532/1605, ledger.py:602/613 and orchestrator.py:184 rely on idempotent's default). R1: a leased run paused with a recorded turn detaches, rather than ending cancelled, when its task is cancelled other than by RunHandle.cancel() (loop shutdown, a cancelled Runner.run caller); aclose() detaches then spares its workspace, volume and snapshots, kills a running command (that call stays started), removes an egress proxy and network, and excludes it from the closing sweep; this follows P6-D10 (a planned stop leaves the pause resumable) and amends P4-D14's orderly end, FR-151 and NFR-44. R2: the owned writes are enumerated (events, messages, paused_turns, interruptions, own decisions, budget columns, terminal row); tool, manager, reaper, artifact, ledger, evidence, plan and telemetry writes are declared unconditioned; lease loss sets a silent stop on RunControl cancelling in-flight work; RunLeaseLost from result() and Runner.run() amends FR-1 and NFR-17. R3: resume's claim also takes the run's running children. R4: examples 46-48 have an --offline mode proving the in-memory refusals; --postgres runs the whole. R5-R14 and the nits: as written in FR-191 to FR-201, NFR-55 (edit list completed: test_claim_lock.py, EXPECTED_EXAMPLES gains three entries), and AC-116's removal list (18 subjects).",
+      "status": "accepted",
+      "source": "second read-only review of the Phase 6 draft, 2026-11-12",
+      "recorded_at": "2026-11-12T15:15:57.463Z"
+    },
+    {
+      "id": "DECISION-22344d9d",
+      "title": "Phase 6 draft, third review answered: only aclose() detaches",
+      "text": "Owner decision 2026-11-12, after the narrow third read-only review (Fable; ledger of round 2 closed but for R2/R13 partly; 3 blocking and 5 should-fix in the detach rule; its code claims checked first-hand: api.py:1020-1023, handle.py:73-75): only Runner.aclose() detaches a paused run with a recorded turn; its handle raises RunDetached; every other stop (a cancelled Runner.run caller, a timeout, a loop shut down without aclose(), a collaborator's CancelledError) ends the run cancelled as FR-50, NFR-17 and P4-D14 state. Repairs applied without further decision: the renewer is keyed by the run ids it holds, and a detached or stopped run leaves that set before its task ends (N1); runs with a plan or a caller's budget_lease write no paused_turns row, so they keep today's cancellation (N4); RunDetached named, NFR-17 amended for a detached run only (N5); the suppressed cancellation writes listed (N6); an owner value carries a token fresh per acquisition (N7); a detached run's space is forgotten without removal, freeing its slot (N8); owned writes read the run row FOR SHARE; a provider stop_egress operation; the snapshot map gains the workspace id; role_turns compared on resume.",
+      "status": "accepted",
+      "source": "third read-only review of the Phase 6 draft; owner answer 2026-11-12",
+      "recorded_at": "2026-11-12T15:25:11.074Z"
     }
   ],
   "knowledge": [
@@ -4289,6 +4377,14 @@
       "source": ".genesis/evidence/M54-delegation-contention-unit.json",
       "tags": [],
       "recorded_at": "2026-11-12T10:14:55.768Z"
+    },
+    {
+      "id": "KNOWLEDGE-1f8d1245",
+      "title": "Phase 5A close: assumptions tidied; ASSUMPTION-b7463ca2 still holds",
+      "text": "Owner 2026-11-12, before specifying Phase 6: ASSUMPTION-bba5b3f6 and ASSUMPTION-53240ce4 marked superseded, ASSUMPTION-6c8f0f59 validated, ASSUMPTION-75110765 resolved (fixed in M9; the code cites it). ASSUMPTION-b7463ca2 re-checked against agentsdk/providers/openai_compatible.py _send_payload: a timed-out attempt the provider may have billed is still retried and not counted in cost_usd; it stays open as an input to the Phase 6 specification. Local main fast-forwarded to M54 (5c29c2d); Phase 6 works on phase-6, phase-5a frozen at M54; publish.sh BRANCHES gains phase-6.",
+      "source": "owner answer 2026-11-12",
+      "tags": [],
+      "recorded_at": "2026-11-12T12:39:38.722Z"
     }
   ],
   "tasks": [
@@ -4311,9 +4407,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb (owner)",
-            "reason": "Owner approved the correction of P5A-D20 and FR-187 on 2026-11-09 (child reservation recorded in the child manifest).",
-            "source_hash": "70d2476e6b8346dcd9407b6d67bc58972c4c9b1383876ead6e86126ed891c213",
-            "observed_at": "2026-11-09T12:23:32.934Z"
+            "reason": "Phase 6 increment 1 (durable pauses: FR-191 to FR-201, NFR-55 to NFR-59, AC-113 to AC-116) approved by the owner on 2026-11-13 after three read-only reviews (Fable 5.2, Sonnet, Fable 5.2 narrow) whose findings are answered in DECISION-a52cd804, DECISION-aad8d41c and DECISION-22344d9d; owner decisions P6-D1 to P6-D12, proposed defaults P6-D13 to P6-D19.",
+            "source_hash": "3de5b5b48f387845cd50c11b4d080c2c1f37cab3836726ab376d87f328d4956c",
+            "observed_at": "2026-11-13T07:21:01.806Z"
           }
         }
       ],
@@ -4323,7 +4419,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-11-09T12:23:32.934Z"
+      "updated_at": "2026-11-13T07:21:01.806Z"
     },
     {
       "id": "M1-primitives",
@@ -8200,6 +8296,229 @@
       "limitations": [],
       "created_at": "2026-11-09T12:20:42.949Z",
       "updated_at": "2026-11-12T12:11:27.803Z"
+    },
+    {
+      "id": "M55-run-leases",
+      "outcome": "On Postgres each run carries an owner and a renewed lease; any Runner in the tenancy decides a pause; a taken-over run stops without writing; only aclose() detaches a paused run and spares its workspace",
+      "state": "active",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [],
+      "requirements": [
+        "FR-191",
+        "FR-192",
+        "FR-193",
+        "FR-194",
+        "AC-113",
+        "NFR-55",
+        "NFR-56",
+        "NFR-58",
+        "NFR-59"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_run_leases.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-11-13T07:21:20.598Z",
+      "updated_at": "2026-11-13T07:21:20.598Z"
+    },
+    {
+      "id": "M56-claim-leases",
+      "outcome": "Claim-locks hold leases instead of pooled connections: one holder per key across processes, a dead holder lapses, a stale holder write is refused, closing C6 and FR-95",
+      "state": "queued",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [],
+      "requirements": [
+        "FR-195",
+        "AC-114",
+        "NFR-55",
+        "NFR-58",
+        "NFR-59"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_claim_leases.py tests/test_claim_lock.py tests/test_claim_lock_followup.py tests/test_gate_carried.py tests/test_w2_window.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-11-13T07:21:20.763Z",
+      "updated_at": "2026-11-13T07:21:20.764Z"
+    },
+    {
+      "id": "M57-durable-resume",
+      "outcome": "A top-level run paused on tool approval records its turn and is resumed by another process with the same spec and configuration: no finished call or hook repeated, unknown outcomes reported, spend continuous, its workspace reattached or replaced",
+      "state": "queued",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [],
+      "requirements": [
+        "FR-196",
+        "FR-197",
+        "FR-198",
+        "FR-199",
+        "FR-200",
+        "AC-115",
+        "NFR-55",
+        "NFR-56",
+        "NFR-57",
+        "NFR-58",
+        "NFR-59"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_durable_resume.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-11-13T07:21:20.925Z",
+      "updated_at": "2026-11-13T07:21:20.926Z"
+    },
+    {
+      "id": "M58-durable-contention",
+      "outcome": "General agents of two tenancies in several processes, killed at random while paused, holding claim leases and renewing, are each resumed exactly once with nothing repeated or crossed, Phase 6 increment 1 exit signal",
+      "state": "queued",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [],
+      "requirements": [
+        "FR-201",
+        "AC-116",
+        "NFR-55",
+        "NFR-56",
+        "NFR-57",
+        "NFR-58"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_durable_contention.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-11-13T07:21:21.087Z",
+      "updated_at": "2026-11-13T07:21:21.088Z"
     }
   ],
   "learning_proposals": [],
@@ -10314,14 +10633,14 @@
   ],
   "discovery": null,
   "checkpoint": {
-    "at": "2026-11-07T18:08:23.401Z",
+    "at": "2026-11-12T12:39:38.902Z",
     "revision": {
-      "commit": "2a26790f20e6d33d2538aef643bd2baaa687e896",
+      "commit": "5c29c2d6ba8f109c3362a0b17e5ef82b331485a1",
       "dirty": true,
-      "source_hash": "96af195668d6bdf8a622b011d46760892cf8bc7705b14f35b60b467e01f9468e"
+      "source_hash": "c38e27bb3d0ca2394c83989694c248557bc7739fc947c536e8069371ed6c3df7"
     },
-    "active_task": "M50-adr12-sandbox",
-    "next_action": "Run the task pre-flight."
+    "active_task": null,
+    "next_action": "Review completed work and choose the next bounded outcome."
   },
   "legacy": null
 }
