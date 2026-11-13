@@ -4,7 +4,7 @@
 
 - workflow: new-product
 - phase: build
-- plan approval: siva-rgb (owner) at 2026-11-13T07:21:55.114Z
+- plan approval: siva-rgb (owner) at 2026-11-13T07:33:48.260Z
 
 ## Tasks
 
@@ -488,10 +488,10 @@
 - gates: unit: .venv\Scripts\python.exe -m pytest tests/test_delegation_contention.py -q -p no:cacheprovider, regression: .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider, docker: .venv\Scripts\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py -m docker -q -p no:cacheprovider, independent-review: pass
 - next: Run the task pre-flight.
 
-### M55-run-leases — On Postgres each run carries an owner and a renewed lease; any Runner in the tenancy decides a pause; a taken-over run stops without writing; only aclose() detaches a paused run and spares its workspace
+### M55-run-leases — On Postgres each run carries an owner and a renewed lease; any Runner in the tenancy decides a pause; a taken-over run stops without writing
 
 - state/risk: active / high
-- requirements: FR-191, FR-192, FR-193, FR-194, AC-113, NFR-55, NFR-56, NFR-58, NFR-59
+- requirements: FR-191, FR-192, FR-194, AC-113, NFR-55, NFR-56, NFR-58, NFR-59
 - scope: not bounded
 - gates: unit: .venv\Scripts\python.exe -m pytest tests/test_run_leases.py -q -p no:cacheprovider, regression: .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider, docker: .venv\Scripts\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py -m docker -q -p no:cacheprovider, independent-review: pending
 - next: Run the task pre-flight.
@@ -504,10 +504,10 @@
 - gates: unit: .venv\Scripts\python.exe -m pytest tests/test_claim_leases.py tests/test_claim_lock.py tests/test_claim_lock_followup.py tests/test_gate_carried.py tests/test_w2_window.py -q -p no:cacheprovider, regression: .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider, docker: .venv\Scripts\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py -m docker -q -p no:cacheprovider, independent-review: pending
 - next: Run the task pre-flight.
 
-### M57-durable-resume — A top-level run paused on tool approval records its turn and is resumed by another process with the same spec and configuration: no finished call or hook repeated, unknown outcomes reported, spend continuous, its workspace reattached or replaced
+### M57-durable-resume — A top-level run paused on tool approval records its turn and is resumed by another process with the same spec and configuration: no finished call or hook repeated, unknown outcomes reported, spend continuous, its workspace reattached or replaced; aclose() detaches a paused run and spares its workspace
 
 - state/risk: queued / high
-- requirements: FR-196, FR-197, FR-198, FR-199, FR-200, AC-115, NFR-55, NFR-56, NFR-57, NFR-58, NFR-59
+- requirements: FR-193, FR-196, FR-197, FR-198, FR-199, FR-200, AC-115, NFR-55, NFR-56, NFR-57, NFR-58, NFR-59
 - scope: not bounded
 - gates: unit: .venv\Scripts\python.exe -m pytest tests/test_durable_resume.py -q -p no:cacheprovider, regression: .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider, docker: .venv\Scripts\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py -m docker -q -p no:cacheprovider, independent-review: pending
 - next: Run the task pre-flight.

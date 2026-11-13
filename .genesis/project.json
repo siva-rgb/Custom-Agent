@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-11-13T07:21:55.115Z"
+    "updated_at": "2026-11-13T07:33:56.844Z"
   },
   "policy": {
     "ponytail": "full",
@@ -34,8 +34,8 @@
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-11-12T15:25:10.825Z",
-      "source_hash": "25c0a72916b6750bfdb0a67edf7fec775254d2cd6347301279964b64c1094dc8",
+      "at": "2026-11-13T07:33:23.116Z",
+      "source_hash": "d663282950e5d422b70bc0f425667e17f060f592b974b50bfc23163b2197c219",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -416,14 +416,14 @@
       ]
     },
     "plan_check": {
-      "at": "2026-11-13T07:21:21.259Z",
-      "source_hash": "86445a34ef3f4841f2e8300d6b660b651cdcaf8d23ab7f7eac51f0327531da8f"
+      "at": "2026-11-13T07:33:48.047Z",
+      "source_hash": "9277329a47ea170ef3652b00f88fc0d832e50b106e5c273fb14a58eebadb7b58"
     },
     "plan_approval": {
       "human": "siva-rgb (owner)",
-      "reason": "Phase 6 increment 1 plan approved by the owner on 2026-11-13: M55-run-leases, M56-claim-leases, M57-durable-resume, M58-durable-contention, each with unit, regression and docker gates, high risk, independent review.",
-      "at": "2026-11-13T07:21:55.114Z",
-      "source_hash": "86445a34ef3f4841f2e8300d6b660b651cdcaf8d23ab7f7eac51f0327531da8f"
+      "reason": "FR-193 (planned stops) and the detach checks of FR-194 and AC-113 moved from M55 to M57, which adds the paused_turns record they need; owner, 2026-11-13.",
+      "at": "2026-11-13T07:33:48.260Z",
+      "source_hash": "9277329a47ea170ef3652b00f88fc0d832e50b106e5c273fb14a58eebadb7b58"
     }
   },
   "artifacts": [
@@ -810,12 +810,12 @@
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "25c0a72916b6750bfdb0a67edf7fec775254d2cd6347301279964b64c1094dc8",
+      "source_hash": "d663282950e5d422b70bc0f425667e17f060f592b974b50bfc23163b2197c219",
       "approval": {
         "human": "siva-rgb (owner)",
-        "reason": "Phase 6 increment 1 (durable pauses: FR-191 to FR-201, NFR-55 to NFR-59, AC-113 to AC-116) approved by the owner on 2026-11-13 after three read-only reviews (Fable 5.2, Sonnet, Fable 5.2 narrow) whose findings are answered in DECISION-a52cd804, DECISION-aad8d41c and DECISION-22344d9d; owner decisions P6-D1 to P6-D12, proposed defaults P6-D13 to P6-D19.",
-        "at": "2026-11-13T07:21:01.806Z",
-        "source_hash": "25c0a72916b6750bfdb0a67edf7fec775254d2cd6347301279964b64c1094dc8"
+        "reason": "FR-193 (planned stops) and the detach checks of FR-194 and AC-113 moved from M55 to M57, which adds the paused_turns record they need; owner, 2026-11-13.",
+        "at": "2026-11-13T07:33:47.812Z",
+        "source_hash": "d663282950e5d422b70bc0f425667e17f060f592b974b50bfc23163b2197c219"
       }
     }
   ],
@@ -2959,6 +2959,14 @@
       "status": "accepted",
       "source": "third read-only review of the Phase 6 draft; owner answer 2026-11-12",
       "recorded_at": "2026-11-12T15:25:11.074Z"
+    },
+    {
+      "id": "DECISION-c144bd99",
+      "title": "FR-193 moved from M55 to M57",
+      "text": "Owner decision 2026-11-13, found at M55's start: FR-193 (aclose() detaching a paused run and sparing its workspace) applies only to runs with a paused_turns row, which M57 adds (FR-196, migration 0031), so M55 could not build or test it. FR-193 moved to M57's section, example 46's detach check to example 47 (FR-200), and AC-113's detach clause to AC-115; M55's task drops FR-193 and M57's gains it. Ids unchanged. M55 requeued first, then spec and plan re-approved by the owner.",
+      "status": "accepted",
+      "source": "owner answer 2026-11-13",
+      "recorded_at": "2026-11-13T07:33:56.843Z"
     }
   ],
   "knowledge": [
@@ -4407,9 +4415,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb (owner)",
-            "reason": "Phase 6 increment 1 (durable pauses: FR-191 to FR-201, NFR-55 to NFR-59, AC-113 to AC-116) approved by the owner on 2026-11-13 after three read-only reviews (Fable 5.2, Sonnet, Fable 5.2 narrow) whose findings are answered in DECISION-a52cd804, DECISION-aad8d41c and DECISION-22344d9d; owner decisions P6-D1 to P6-D12, proposed defaults P6-D13 to P6-D19.",
-            "source_hash": "3de5b5b48f387845cd50c11b4d080c2c1f37cab3836726ab376d87f328d4956c",
-            "observed_at": "2026-11-13T07:21:01.806Z"
+            "reason": "FR-193 (planned stops) and the detach checks of FR-194 and AC-113 moved from M55 to M57, which adds the paused_turns record they need; owner, 2026-11-13.",
+            "source_hash": "c38ee95a83d5e59bc6a65f8ce74e6fe62755c30f7c079fa38d8f3e24165f96e1",
+            "observed_at": "2026-11-13T07:33:47.812Z"
           }
         }
       ],
@@ -4419,7 +4427,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-11-13T07:21:01.806Z"
+      "updated_at": "2026-11-13T07:33:47.812Z"
     },
     {
       "id": "M1-primitives",
@@ -8299,7 +8307,7 @@
     },
     {
       "id": "M55-run-leases",
-      "outcome": "On Postgres each run carries an owner and a renewed lease; any Runner in the tenancy decides a pause; a taken-over run stops without writing; only aclose() detaches a paused run and spares its workspace",
+      "outcome": "On Postgres each run carries an owner and a renewed lease; any Runner in the tenancy decides a pause; a taken-over run stops without writing",
       "state": "active",
       "risk": "high",
       "owner": null,
@@ -8308,7 +8316,6 @@
       "requirements": [
         "FR-191",
         "FR-192",
-        "FR-193",
         "FR-194",
         "AC-113",
         "NFR-55",
@@ -8409,13 +8416,14 @@
     },
     {
       "id": "M57-durable-resume",
-      "outcome": "A top-level run paused on tool approval records its turn and is resumed by another process with the same spec and configuration: no finished call or hook repeated, unknown outcomes reported, spend continuous, its workspace reattached or replaced",
+      "outcome": "A top-level run paused on tool approval records its turn and is resumed by another process with the same spec and configuration: no finished call or hook repeated, unknown outcomes reported, spend continuous, its workspace reattached or replaced; aclose() detaches a paused run and spares its workspace",
       "state": "queued",
       "risk": "high",
       "owner": null,
       "scope": [],
       "dependencies": [],
       "requirements": [
+        "FR-193",
         "FR-196",
         "FR-197",
         "FR-198",
@@ -10628,6 +10636,15 @@
       "task": "M54-delegation-contention",
       "human": "siva-rgb (owner)",
       "reason": "M54 round 1 (Opus 5, independent L4 reviewer) approved with nothing blocking; under DECISION-c697f36c it is the last round. Its findings F-A, F-B and F-C were repaired in M54 (DECISION-f494e633), F-E recorded as an owner exception (DECISION-61282de5), F-D accepted as unobservable, F-F and F-G declared. The orchestrator verified each finding first-hand; mutation 46/46 killed after one redundant clause was deleted; gates pass on source hash c38e27bb (unit 51, regression 3910, docker 218).",
+      "revision": null
+    },
+    {
+      "id": "fec6df08-1f55-4735-9d23-01c4362cde41",
+      "at": "2026-11-13T07:32:46.127Z",
+      "action": "requeue",
+      "task": "M55-run-leases",
+      "human": "siva-rgb (owner)",
+      "reason": "FR-193 depends on M57's paused_turns record; moving it, with the detach parts of FR-194 and AC-113, to M57 (owner, 2026-11-13) before M55's code",
       "revision": null
     }
   ],
