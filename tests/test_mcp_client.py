@@ -1164,17 +1164,17 @@ def test_every_wait_in_the_mcp_module_names_its_bound():
         ("on_the_mcp_loop", "getattr(self._engine.connection(alias, tenant_id, project_id), method)(*args)"):
             "one of resources, read, prompts or prompt: each bounded above",
         # M36 (FR-133): a server's request for more input
-        ("_ask", "asyncio.wait_for(asyncio.to_thread(store.append_interruption, item), _STORE_SECONDS)"): "_STORE_SECONDS",
+        ("_ask", "asyncio.wait_for(asyncio.to_thread(store.append_interruption, item, **owned), _STORE_SECONDS)"): "_STORE_SECONDS",
         ("_ask", "asyncio.wait_for(asyncio.to_thread(store.interruption, tenant_id, project_id, ident), _STORE_SECONDS)"): "_STORE_SECONDS",
-        ("_ask", "asyncio.wait_for(asyncio.to_thread(store.append_decision, expiry), _STORE_SECONDS)"): "_STORE_SECONDS",
-        ("_ask", "asyncio.wait_for(event.wait(), timeout=pause)"): "five seconds at most, or the time left to its expiry",
+        ("_ask", "asyncio.wait_for(asyncio.to_thread(store.expire, tenant_id, project_id, ident, **owned), _STORE_SECONDS)"): "_STORE_SECONDS",
+        ("_ask", "asyncio.wait_for(event.wait(), timeout=pause)"): "4.5 seconds at most, the time left to its expiry, or a second past it",
         ("_ask", "self._emit(asking, EventType.INPUT_REQUESTED, _input_event(item))"): "_STORE_SECONDS",
         ("_ask", "self._emit(asking, EventType.INPUT_ANSWERED, {**_input_event(item), 'action': decision.decision})"): "_STORE_SECONDS",
         ("_emit", "asyncio.wait_for(asyncio.to_thread(events.emit, event_type, payload, task_id=asking.scope.node_id), _STORE_SECONDS)"): "_STORE_SECONDS",
         ("_emit", "with contextlib.suppress(Exception)"): "suppresses; waits on nothing",
-        ("_quietly", "asyncio.wait_for(asyncio.to_thread(write, *args), _STORE_SECONDS)"): "_STORE_SECONDS",
+        ("_quietly", "asyncio.wait_for(asyncio.to_thread(write, *args, **kwargs), _STORE_SECONDS)"): "_STORE_SECONDS",
         ("_quietly", "with contextlib.suppress(Exception)"): "suppresses; waits on nothing",
-        ("_unsupported", "asyncio.wait_for(asyncio.to_thread(store.append_interruption, item, decided), _STORE_SECONDS)"): "_STORE_SECONDS",
+        ("_unsupported", "asyncio.wait_for(asyncio.to_thread(store.append_interruption, item, decided, **owned), _STORE_SECONDS)"): "_STORE_SECONDS",
         ("_on_elicit", "self._ask(asking, 'additional_user_input', payload)"):
             "_ask's bounds: the store bound, and the request's expiry, approval_timeout",
         ("_on_elicit", "self._emit(candidate, EventType.INPUT_UNATTRIBUTED, {'alias': self.server.alias, 'tool': candidate.tool})"): "_STORE_SECONDS",
@@ -1185,6 +1185,8 @@ def test_every_wait_in_the_mcp_module_names_its_bound():
     # Calls that wait on nothing, each by its callee as written. Every cost here is at most linear
     # in what it is given: anything that is not belongs in `bounds`, with its bound.
     waits_on_nothing = {
+        # M55 (FR-191, pre-review B1): a live run's control, looked up in the Runner's dict.
+        "runner._live.get",
         # M45: a sandboxed server's files checked (a pure check), its spec's record (a dict), the servers' view.
         "server_files", "self.workspace.record", "self.servers.items",
         # M45 round 3: the engine's server-side manager, built from the Runner's (DECISION-8e21d1ff).
@@ -1255,7 +1257,7 @@ def test_every_wait_in_the_mcp_module_names_its_bound():
         "self._in_flight.remove", "clock.pause", "clock.resume", "event.clear", "event.wait", "waits.register",
         "waits.unregister", "runner._interruption_store", "asking.scope._runner._interruption_store",
         "(item.expires_at - datetime.now(timezone.utc)).total_seconds", "InterruptionKind", "RunInterruption",
-        "InterruptionDecision", "timedelta", "uuid.uuid4", "item.request_payload.get", "ElicitResult", "ErrorData",
+        "InterruptionDecision", "timedelta", "uuid.uuid4", "item.request_payload.get", "item.expires_at.isoformat", "ElicitResult", "ErrorData",
         "contextlib.suppress", "_MIME_PARAMETER.fullmatch", "part.strip", "value.split", "configured.items",
     }
     # M33 review caveat (M34 pre-flight): a call whose cost or reach is its argument's -- a path
@@ -1457,7 +1459,7 @@ def test_every_loop_in_the_mcp_module_names_what_it_iterates():
         ("while", "_ask", "decision is None"):
             "ends at the decision, or at the request's expiry (approval_timeout), which decides it",
         ("while", "_within", "True"): "ends with the request, or once the budget is spent",
-        ("import", "_ask", "from ..interruptions import InterruptionAlreadyDecided, InterruptionDecision"):
+        ("import", "_ask", "from ..interruptions import InterruptionDecision"):
             "the SDK's own module",
         ("import", "_ask", "from ..outcomes import InterruptionKind"): "the SDK's own module",
         ("import", "_interruption", "from ..outcomes import RunInterruption"): "the SDK's own module",

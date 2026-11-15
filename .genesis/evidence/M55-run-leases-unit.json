@@ -1,0 +1,22 @@
+{
+  "task": "M55-run-leases",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_run_leases.py -q -p no:cacheprovider",
+  "started_at": "2026-11-15T08:26:49.054Z",
+  "observed_at": "2026-11-15T08:29:53.254Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": ".......................................................................  [100%]\r\n71 passed in 183.01s (0:03:03)\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "a69522298cd27b6554b7cfe6d057b1aa3d02cf7b",
+    "dirty": true
+  },
+  "source_hash": "8883f99c179361a35e700387582f81dcfe1820af6eb0a89d649b98f17667eedd",
+  "environment": {
+    "node": "v20.10.0",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "12b9803e84bf4559805b1e7a98c03373763264b8432c72a8e9703b791244b28d"
+}

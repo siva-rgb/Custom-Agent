@@ -24,7 +24,7 @@ import sys
 import threading
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -284,6 +284,11 @@ class RunScope:
     run_id: str
     tenant_id: str
     project_id: str
+    # FR-191 (M55): the run's owner while a Runner on Postgres drives it, so its owned writes
+    # land only while it still owns the run. None for every other scope. Not part of equality.
+    owner: str | None = field(default=None, compare=False)
+    # And how long its lease lasts, by the database's clock: set with `owner`, else None.
+    lease_seconds: float | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         # These reach NOT NULL columns on every table, so an unstorable one
@@ -368,6 +373,7 @@ def _insert_message(conn: Any, scope: RunScope, run_id: str, message: Message) -
     the messages lock already taken (FR-9; M20a lets one transaction hold it with an
     event)."""
     tool_calls, tool_results = _message_to_columns(message)
+    _owned(conn, run_id, scope.owner)  # FR-191: an owned write
     # sequence_no is computed INSIDE the insert's transaction, so
     # two concurrent appends cannot both read the same max and
     # produce a duplicate. The UNIQUE (run_id, sequence_no)
@@ -538,14 +544,32 @@ def _serialise_writers(conn: Any, run_id: str, space: int) -> None:
     conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s), %s)", (run_id, space))
 
 
+def _owned(conn: Any, run_id: str, owner: str | None) -> None:
+    """FR-191 (M55): an owned write lands only while `owner` still owns the run. Reads the run's
+    row FOR SHARE inside the caller's transaction, so a claim that replaces the owner waits for
+    this write, and no owned write commits after it. No owner, no check: the in-memory store,
+    a custom recorder, and every write a run makes as no owner."""
+    if owner is None:
+        return
+    found = conn.execute("SELECT owner FROM runs WHERE run_id = %s FOR SHARE", (run_id,)).fetchone()
+    # Only another owner is a takeover. A run with no row (its start failed) is left to the
+    # write itself, which refuses it as it always has (M55 regression).
+    if found is not None and found[0] != owner:
+        from .errors import RunLeaseLost
+
+        raise RunLeaseLost(str(run_id), found[0])
+
+
 class PostgresEventStore:
     """FR-10. Owns sequence numbering, like the in-memory sink it replaces."""
 
-    def __init__(self, dsn: str, tenant_id: str, project_id: str, run_id: str) -> None:
+    def __init__(self, dsn: str, tenant_id: str, project_id: str, run_id: str, owner: str | None = None) -> None:
         self._dsn = dsn
         self._tenant_id = tenant_id
         self._project_id = project_id
         self._run_id = run_id
+        # FR-191 (M55): the run's owner, so each event lands only while it still owns the run.
+        self._owner = owner
         self._buffer: list[RunEvent] = []
 
     @property
@@ -585,6 +609,7 @@ class PostgresEventStore:
             **identifiers,
         )
         _serialise_writers(conn, event.run_id, _LOCK_EVENTS)
+        _owned(conn, event.run_id, self._owner)  # FR-191: an owned write
         cursor = conn.execute(
             """
             INSERT INTO run_events (
@@ -713,7 +738,9 @@ class PostgresRunStore:
         manifest: dict[str, Any],
         parent_run_id: str | None = None,
     ) -> None:
-        """The run row and its manifest are one transaction, not two.
+        """The run row and its manifest are one transaction, not two. With `scope.owner` and
+        `scope.lease_seconds` (FR-191, M55) the row also takes its owner and a lease of that many
+        seconds by the database's clock, in the same statement.
 
         AC-6 requires exactly one manifest per run. Written over two
         connections that held only while nothing failed in between: an ordinary
@@ -750,9 +777,12 @@ class PostgresRunStore:
                     """
                     INSERT INTO runs (
                         run_id, tenant_id, project_id, agent_spec_id, status,
-                        principal_context, max_turns, model_id, parent_run_id
+                        principal_context, max_turns, model_id, parent_run_id,
+                        owner, lease_expires_at
                     )
-                    SELECT %s,%s,%s,%s,'running',%s,%s,%s,%s
+                    SELECT %s,%s,%s,%s,'running',%s,%s,%s,%s,%s,
+                           CASE WHEN %s::float8 IS NULL THEN NULL
+                                ELSE now() + make_interval(secs => %s::float8) END
                     -- A parent link may only point INSIDE the child's own
                     -- tenant and project (FR-21, ADR-11). The foreign key
                     -- alone would happily let a run in tenant B name a parent
@@ -777,6 +807,9 @@ class PostgresRunStore:
                         max_turns,
                         model_id,
                         parent_run_id,
+                        scope.owner,
+                        None if scope.owner is None else scope.lease_seconds,
+                        None if scope.owner is None else scope.lease_seconds,
                         parent_run_id,
                         parent_run_id,
                         scope.tenant_id,
@@ -847,11 +880,14 @@ class PostgresRunStore:
         self, scope: RunScope, status: str, counts: list[int | None], cost_usd: Decimal | None
     ) -> None:
         with _checkout(self._dsn) as conn:
-            conn.execute(
+            # FR-191 (M55): an owned write, which also clears the lease. Of a run another owner
+            # took, it matches nothing, and the run's end is not recorded over its new owner's.
+            cursor = conn.execute(
                 "UPDATE runs SET status = %s, completed_at = %s, "
                 + ", ".join(f"{name} = %s" for name in self._USAGE_COLUMNS)
-                + ", cost_usd = %s"
-                " WHERE run_id = %s AND tenant_id = %s AND project_id = %s",
+                + ", cost_usd = %s, lease_expires_at = NULL"
+                " WHERE run_id = %s AND tenant_id = %s AND project_id = %s"
+                " AND (%s::text IS NULL OR owner = %s)",
                 (
                     status,
                     datetime.now(timezone.utc),
@@ -860,13 +896,22 @@ class PostgresRunStore:
                     scope.run_id,
                     scope.tenant_id,
                     scope.project_id,
+                    scope.owner,
+                    scope.owner,
                 ),
             )
+            if scope.owner is not None and cursor.rowcount == 0:
+                from .errors import RunLeaseLost
+
+                found = conn.execute("SELECT owner FROM runs WHERE run_id = %s", (scope.run_id,)).fetchone()
+                if found is not None and found[0] != scope.owner:  # only another owner is a takeover
+                    raise RunLeaseLost(scope.run_id, found[0])
 
     def _write_budget_columns(
         self, scope: RunScope, budget_spend: dict[str, Any] | None, price_table_date: str | None
     ) -> None:
         with _checkout(self._dsn) as conn:
+            _owned(conn, scope.run_id, scope.owner)  # FR-191: an owned write
             if price_table_date is not None:
                 # FR-69: the shipped table priced at least one call of this run, which
                 # a before_model hook can make true of a run whose recorded model the
@@ -884,6 +929,64 @@ class PostgresRunStore:
                     " WHERE run_id = %s AND tenant_id = %s AND project_id = %s",
                     (Jsonb(budget_spend), scope.run_id, scope.tenant_id, scope.project_id),
                 )
+
+    def lease_connection(self, lease_seconds: float) -> Any:
+        """P6-D14: the renewer's connection of its own, outside the shared pool, so a pool that
+        the runs' own writes fill never starves a renewal. Autocommit; a connect or a statement
+        that hangs gives up within one renewal period, and the renewer reconnects: the statement
+        within a third of the lease to the millisecond, the connect within it rounded down to a
+        whole second (libpq's unit), at least 1 (M55 round 2 F-D). Never on an event loop's
+        thread (FR-20), as `_checkout` refuses (M55 round 2 F-C): only the renewer's thread calls it."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            period = lease_seconds / 3
+            return psycopg.connect(self._dsn, autocommit=True, connect_timeout=max(1, int(period)),
+                                   options=f"-c statement_timeout={int(period * 1000)}")
+        raise RuntimeError("lease_connection connects on the event loop thread; only the lease renewer's "
+                           "own thread calls it (P6-D14, FR-20)")
+
+    def renew(self, held: list[tuple[str, str]], lease_seconds: float, *, conn: Any = None) -> set[str]:
+        """FR-191 (M55): renews, in one statement, the lease of each held (run id, owner) that its
+        owner still owns while it runs; returns the ids renewed. A lease that lapsed while still
+        owned is renewed too. A row that ended, or that another owner took, is not touched. The
+        renewer passes its own `conn` (P6-D14); without one, a pooled connection."""
+        if not held:
+            return set()
+        with contextlib.nullcontext(conn) if conn is not None else _checkout(self._dsn) as conn:
+            rows = conn.execute(
+                "UPDATE runs r SET lease_expires_at = now() + make_interval(secs => %s::float8)"
+                " FROM unnest(%s::uuid[], %s::text[]) AS h(run_id, owner)"
+                " WHERE r.run_id = h.run_id AND r.owner = h.owner AND r.status = 'running'"
+                " AND r.lease_expires_at IS NOT NULL RETURNING r.run_id",
+                (lease_seconds, [run_id for run_id, _ in held], [owner for _, owner in held])).fetchall()
+        return {str(r[0]) for r in rows}
+
+    def owners(self, run_ids: list[str], *, conn: Any = None) -> dict[str, str | None]:
+        """Each run's owner now, for naming who took a run over (FR-191); on the renewer's `conn`."""
+        with contextlib.nullcontext(conn) if conn is not None else _checkout(self._dsn) as conn:
+            rows = conn.execute("SELECT run_id, owner FROM runs WHERE run_id = ANY(%s::uuid[])",
+                                (list(run_ids),)).fetchall()
+        return {str(r[0]): r[1] for r in rows}
+
+    def confirm(self, scope: RunScope, lease_seconds: float) -> None:
+        """FR-191's check before acting: renews the run's lease while `scope.owner` still owns
+        it, and raises RunLeaseLost otherwise. No owner, no check."""
+        if scope.owner is None:
+            return
+        with _checkout(self._dsn) as conn:
+            found = conn.execute(
+                "UPDATE runs SET lease_expires_at = now() + make_interval(secs => %s::float8)"
+                " WHERE run_id = %s AND owner = %s AND status = 'running' RETURNING run_id",
+                (lease_seconds, scope.run_id, scope.owner)).fetchone()
+            if found is None:
+                from .errors import RunLeaseLost
+
+                now = conn.execute("SELECT owner FROM runs WHERE run_id = %s", (scope.run_id,)).fetchone()
+                # Only another owner is a takeover: a run whose row was never written (its start
+                # failed) or that has ended under this owner is not (M55 regression).
+                if now is not None and now[0] != scope.owner:
+                    raise RunLeaseLost(scope.run_id, now[0])
 
     @staticmethod
     def _bigint_or_null(value: Any) -> int | None:
@@ -1861,6 +1964,13 @@ def _unlabelled(stored: Any) -> Any:
     return stored["content"] if isinstance(stored, dict) and "provenance" in stored else stored
 
 
+def _canonical(value: Any) -> str | None:
+    """A readable UUID string's canonical form, or None for anything else."""
+    from .artifacts import canonical_id
+
+    return canonical_id(value) if isinstance(value, str) else None
+
+
 class PostgresInterruptionStore:
     """FR-112's durable store: interruptions, their decisions and standing decisions
     (migration 0014), and from M36 input requests and their answers (FR-133, migration 0018).
@@ -1888,36 +1998,108 @@ class PostgresInterruptionStore:
                             (run_id, tenant_id, project_id)).fetchone() is None:
                 raise LookupError(f"run {run_id} is not a run of this tenant and project")
 
-    def append_interruption(self, item: Any, decision: Any = None) -> None:
+    def append_interruption(self, item: Any, decision: Any = None, *, owner: str | None = None) -> Any:
         """Records an interruption and, with `decision` -- the standing decision covering it
-        (FR-114) -- its decision in the same transaction, so it is never seen pending."""
+        (FR-114) -- its decision in the same transaction, so it is never seen pending.
+
+        FR-192 (M55): its expiry is the database's now() plus its timeout (`expires_at` less
+        `created_at`), so no process's clock decides it; the item is returned as stored. With
+        `owner` it is an owned write of its run (FR-191)."""
         from .interruptions import InterruptionDecision, checked_interruption
 
         item = checked_interruption(item)
         if decision is not None and (not isinstance(decision, InterruptionDecision)
                                      or decision.interruption_id != item.interruption_id):
             raise ValueError("a decision recorded with an interruption must be that interruption's")
+        timeout = (item.expires_at - item.created_at).total_seconds()
         with _checkout(self._dsn) as conn:
             with conn.transaction():
                 self._run_checked(conn, item.tenant_id, item.project_id, item.run_id, item.top_run_id)
-                conn.execute(
+                _owned(conn, item.run_id, owner)
+                [expires_at] = conn.execute(
                     "INSERT INTO interruptions (interruption_id, tenant_id, project_id, run_id, top_run_id, node_id,"
                     " kind, tool_call_id, tool_name, agent_id, trigger, request, created_at, expires_at)"
-                    " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, clock_timestamp() + make_interval(secs => %s::float8))"
+                    " RETURNING expires_at",
                     (item.interruption_id, item.tenant_id, item.project_id, item.run_id, item.top_run_id,
                      item.node_id, item.kind.value, item.tool_call_id, item.tool_name, item.agent_id, item.trigger,
-                     Jsonb(item.request_payload), item.created_at, item.expires_at))
+                     Jsonb(item.request_payload), item.created_at, timeout)).fetchone()
                 if decision is not None:
                     self._decision_inserted(conn, decision)
+        return dataclasses.replace(item, expires_at=expires_at)
 
-    def append_decision(self, decision: Any) -> None:
+    def append_decision(self, decision: Any, *, owner: str | None = None) -> None:
+        """Records a decision. With `owner` -- a decision the run itself writes, `cancel` or
+        `expiry` -- it is an owned write of the interruption's run (FR-191)."""
         from .interruptions import InterruptionDecision
 
         if not isinstance(decision, InterruptionDecision):
             raise ValueError(f"a decision must be an InterruptionDecision, got {type(decision).__name__}")
         with _checkout(self._dsn) as conn:
             with conn.transaction():
+                if owner is not None:
+                    found = conn.execute(
+                        "SELECT run_id FROM interruptions WHERE interruption_id = %s AND tenant_id = %s"
+                        " AND project_id = %s", (decision.interruption_id, decision.tenant_id,
+                                                 decision.project_id)).fetchone()
+                    if found is not None:
+                        _owned(conn, found[0], owner)
+                if decision.source == "principal" and conn.execute(
+                        "SELECT 1 FROM interruptions i WHERE i.interruption_id = %s AND i.tenant_id = %s"
+                        " AND i.project_id = %s AND i.expires_at <= clock_timestamp() AND NOT EXISTS"
+                        " (SELECT 1 FROM interruption_decisions d WHERE d.interruption_id = i.interruption_id)",
+                        (decision.interruption_id, decision.tenant_id, decision.project_id)).fetchone() is not None:
+                    # M55 pre-review S4: a person's decision lands only while the interruption is
+                    # unexpired, by the database's clock at the write itself. One already decided
+                    # is told so first, in FR-115's order (M55 r1 F5), by the insert below.
+                    from .interruptions import InterruptionExpired
+
+                    raise InterruptionExpired(f"interruption {decision.interruption_id} has expired")
                 self._decision_inserted(conn, decision)
+
+    def expire(self, tenant_id: str, project_id: str, interruption_id: str, *, owner: str | None = None) -> Any:
+        """FR-192 (M55): the interruption's expiry decision if it has expired by the database's
+        clock -- written now from source `expiry`, `reject` for an approval and `cancel` for an
+        input request, unless a decision is already
+        recorded -- else None. The unique decision per interruption keeps it one row whoever
+        writes it. With `owner`, an owned write of its run (FR-191)."""
+        from .interruptions import UnknownInterruption
+
+        key = _canonical(interruption_id)
+        with _checkout(self._dsn) as conn:
+            with conn.transaction():
+                found = None if key is None else conn.execute(
+                    "SELECT run_id, expires_at <= now() FROM interruptions WHERE interruption_id = %s"
+                    " AND tenant_id = %s AND project_id = %s", (key, tenant_id, project_id)).fetchone()
+                if found is None:
+                    raise UnknownInterruption(f"no interruption {interruption_id} in this tenant and project")
+                if not found[1]:
+                    return None
+                _owned(conn, found[0], owner)
+                conn.execute(
+                    "INSERT INTO interruption_decisions (decision_id, interruption_id, tenant_id, project_id,"
+                    " decision, source, decided_at) SELECT %s, interruption_id, tenant_id, project_id,"
+                    # By kind (M55 pre-review B3): an approval expires rejected, an input request
+                    # cancelled, as the MCP wait has expired one since M36 (FR-133).
+                    " CASE WHEN kind = 'tool_approval' THEN 'reject' ELSE 'cancel' END,"
+                    " 'expiry', now() FROM interruptions WHERE interruption_id = %s AND expires_at <= now()"
+                    " ON CONFLICT (interruption_id) DO NOTHING", (uuid.uuid4(), key))
+                views = self._views(conn, "i.interruption_id = %s AND i.tenant_id = %s AND i.project_id = %s",
+                                    (key, tenant_id, project_id), None)
+        return views[0].decision if views else None
+
+    def decidable(self, tenant_id: str, project_id: str, interruption_id: str) -> bool:
+        """FR-192 (M55): whether any Runner may decide this interruption: its run is a
+        top-level run that is still running. A child's waits only in the Runner that waits on it."""
+        key = _canonical(interruption_id)
+        if key is None:
+            return False
+        with _checkout(self._dsn) as conn:
+            found = conn.execute(
+                "SELECT r.status = 'running' AND r.parent_run_id IS NULL FROM interruptions i JOIN runs r"
+                " ON r.run_id = i.run_id WHERE i.interruption_id = %s AND i.tenant_id = %s AND i.project_id = %s",
+                (key, tenant_id, project_id)).fetchone()
+        return bool(found and found[0])
 
     @staticmethod
     def _decision_inserted(conn: Any, decision: Any) -> None:
@@ -1974,9 +2156,15 @@ class PostgresInterruptionStore:
         from .outcomes import InterruptionKind, RunInterruption
 
         views = []
+        # FR-192 (M55): state by the database's clock, unless the caller names a moment, and
+        # whether the run's owner holds a live lease.
+        if now is None:
+            now = conn.execute("SELECT now()").fetchone()[0]
         for r in conn.execute(
-                f"SELECT {self._COLUMNS} FROM interruptions i LEFT JOIN interruption_decisions d"
-                f" ON d.interruption_id = i.interruption_id WHERE {where} ORDER BY i.created_at, i.interruption_id",
+                f"SELECT {self._COLUMNS}, COALESCE(run.lease_expires_at > now(), false)"
+                f" FROM interruptions i LEFT JOIN interruption_decisions d"
+                f" ON d.interruption_id = i.interruption_id LEFT JOIN runs run ON run.run_id = i.run_id"
+                f" WHERE {where} ORDER BY i.created_at, i.interruption_id",
                 params).fetchall():
             item = RunInterruption(
                 kind=InterruptionKind(r[4]), run_id=str(r[1]), request_payload=r[9], interruption_id=str(r[0]),
@@ -1986,14 +2174,14 @@ class PostgresInterruptionStore:
                 decision_id=str(r[14]), interruption_id=str(r[0]), tenant_id=r[12], project_id=r[13],
                 decision=r[15], source=r[16], message=r[17], principal=principal_from_json(r[18]),
                 standing_id=None if r[19] is None else str(r[19]), decided_at=r[20], response=_unlabelled(r[21]))
-            views.append(InterruptionView(item, decision, state_of(item, decision, now)))
+            views.append(InterruptionView(item, decision, state_of(item, decision, now), owner_live=bool(r[22])))
         return views
 
     def interruptions(self, tenant_id: str, project_id: str, *, run_id: str | None = None,
                       pending_only: bool = False, now: Any = None) -> list[Any]:
         from .artifacts import canonical_id
 
-        now = now or datetime.now(timezone.utc)
+        # FR-192: None reads the database's clock in _views.
         with _checkout(self._dsn) as conn:
             if run_id is None:
                 views = self._views(conn, "i.tenant_id = %s AND i.project_id = %s", (tenant_id, project_id), now)
@@ -2019,7 +2207,7 @@ class PostgresInterruptionStore:
         if key is not None:
             with _checkout(self._dsn) as conn:
                 views = self._views(conn, "i.interruption_id = %s AND i.tenant_id = %s AND i.project_id = %s",
-                                    (key, tenant_id, project_id), now or datetime.now(timezone.utc))
+                                    (key, tenant_id, project_id), now)
             if views:
                 return views[0]
         raise UnknownInterruption(f"no interruption {interruption_id} in this tenant and project")

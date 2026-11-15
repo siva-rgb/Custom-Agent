@@ -91,7 +91,7 @@ class Persistence:
         return self._sessions.bind(scope)
 
     def event_sink_for(self, scope: RunScope) -> EventSink:
-        return PostgresEventStore(self.dsn, scope.tenant_id, scope.project_id, scope.run_id)
+        return PostgresEventStore(self.dsn, scope.tenant_id, scope.project_id, scope.run_id, owner=scope.owner)
 
     def run_state_store(self, tenant_id: str, project_id: str) -> PostgresRunStateStore:
         """The Postgres RunStateStore for one tenant and project (FR-65, FR-66).

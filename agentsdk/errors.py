@@ -221,3 +221,12 @@ class ReplanLimitExceeded(WorkflowError):
 
 class Cancelled(WorkflowError):
     """Defined for Phase 2 (RunHandle.cancel)."""
+
+
+class RunLeaseLost(AgentSDKError):
+    """FR-191 (M55): the run was taken over by another owner while this Runner drove it. The
+    run stopped its work and wrote nothing more; it stays `running` under its new owner."""
+
+    def __init__(self, run_id: str, owner: object = None) -> None:
+        self.run_id, self.owner = run_id, owner
+        super().__init__(f"run {run_id} was taken over by {owner!r}: this Runner no longer drives it")

@@ -151,7 +151,13 @@ class AgentLoop:
         approval_timeout: float = 3600.0,
         emit_top: Callable[..., Any] | None = None,
         tools_refresh: Callable[[], Any] | None = None,
+        owner: str | None = None,
+        confirm: Callable[[], Any] | None = None,
     ) -> None:
+        # FR-191 (M55): the run's owner, for the interruptions and decisions it writes as the
+        # run, and how it confirms its lease before acting on a decision; None off Postgres.
+        self._owner = owner
+        self._confirm = confirm
         self._model = model_client
         self._sessions = session_store
         self._executor = tool_executor
@@ -195,6 +201,11 @@ class AgentLoop:
         # FR-125 (M33): rebuilds the run's MCP tools before each request, returning the
         # events to record; None for a run that uses no MCP server.
         self._tools_refresh = tools_refresh
+
+    def _owned(self) -> dict[str, Any]:
+        """FR-191: the owner keyword for a store write the run makes as the run, only when it has
+        one, so a run off Postgres calls its interruption store exactly as before M55 (NFR-55)."""
+        return {} if self._owner is None else {"owner": self._owner}
 
     async def run(
         self,
@@ -548,9 +559,15 @@ class AgentLoop:
                         if decision is not None and decision.decision == "reject" and index not in outcomes:
                             outcomes[index] = await self._executor.rejected(
                                 prepared[index], _rejection_text(decision), f"urn:agentsdk:decision:{decision.decision_id}")
+                    # FR-191 (M55): a decision may have been written for another owner, so the
+                    # run confirms it still owns itself before each batch's step 6.
+                    if self._confirm is not None and any(index not in outcomes for index, _ in later):
+                        await self._confirm()
                     await self._run_ready(later, outcomes, prepared)
                 break
         except asyncio.CancelledError:
+            if self._control.lease_lost:
+                raise  # FR-191: taken over, so nothing more is written
             # FR-116, P4-D14: a cancelled wait decides each pending interruption cancel.
             await self._cancel_approvals(approvals)
             try:
@@ -745,8 +762,12 @@ class AgentLoop:
         for index, item in staged.items():
             standing = covered.get(item.interruption_id)
             try:
-                await control.store(store.append_interruption, item, standing)
+                # FR-192: the item as stored -- on Postgres its expiry the database's -- times the wait
+                # and is carried in ApprovalRequested; the store, by its own clock, says whether the
+                # interruption has expired. A store that returns nothing keeps the item asked.
+                item = await control.store(store.append_interruption, item, standing, **self._owned()) or item
             except Exception as exc:  # noqa: BLE001 - not recorded, so it neither waits nor runs
+                control.checkpoint()  # FR-191: a run taken over stops rather than fail the call
                 outcomes[index] = await self._executor.check_failed(prepared[index], describe_exception(exc))
                 continue
             items[index] = item
@@ -766,11 +787,12 @@ class AgentLoop:
             open_items = [items[i] for i in items if i not in decided]
             for interruption_id, decision in (await standing_for(open_items)).items():
                 try:
-                    await control.store(store.append_decision, decision)
+                    await control.store(store.append_decision, decision, **self._owned())
                 except InterruptionAlreadyDecided:
                     pass  # decided meanwhile: the store's row is read below
 
         # The wait: until every interruption of the turn is decided or has expired.
+        late = 0.05  # the first re-read once past the expiry by this process's clock (M55 r2 NB1)
         while True:
             event.clear()
             try:
@@ -786,24 +808,29 @@ class AgentLoop:
                     continue
                 if view.decision is not None:
                     decided[index] = view.decision
-                elif datetime.now(timezone.utc) >= item.expires_at:
-                    expiry = InterruptionDecision(
-                        decision_id=str(uuid.uuid4()), interruption_id=item.interruption_id,
-                        tenant_id=tenant_id, project_id=project_id, decision="reject", source="expiry",
-                        decided_at=datetime.now(timezone.utc))
+                elif view.state == "expired":
+                    # FR-192 (M55): expired as the store's clock reads it -- the database's on
+                    # Postgres -- and decided `expiry` once, whoever writes it first.
                     try:
-                        await control.store(store.append_decision, expiry)
-                        decided[index] = expiry
-                    except InterruptionAlreadyDecided:
-                        pass  # a principal decided first: adopted on the next read
+                        expiry = await control.store(store.expire, tenant_id, project_id, item.interruption_id,
+                                                     **self._owned())
                     except Exception:  # noqa: BLE001 - unrecorded, so still undecided
-                        pass
+                        control.checkpoint()  # FR-191: a run taken over stops here
+                        expiry = None
+                    if expiry is not None:
+                        decided[index] = expiry
             if len(decided) == len(items):
                 break
             pending = [items[i].expires_at for i in items if i not in decided]
-            wait = min([5.0] + [max(0.0, (e - datetime.now(timezone.utc)).total_seconds()) for e in pending])
+            wait = min([4.5] + [(e - datetime.now(timezone.utc)).total_seconds() for e in pending])
+            if wait <= 0:
+                # Past the expiry by this process's clock but not yet by the store's (clocks apart,
+                # or a read just before it): soon, then backing off to once a second, never a spin
+                # (M55 r1 F10, r2 NB1).
+                wait, late = late, min(late * 2, 1.0)
             control.checkpoint()
             try:
+                # Re-read within 4.5 s (FR-192's 5 s, less a read).
                 await asyncio.wait_for(event.wait(), timeout=max(wait, 0.01))
             except asyncio.TimeoutError:
                 pass
@@ -836,7 +863,7 @@ class AgentLoop:
                 await self._control.store(store.append_decision, InterruptionDecision(
                     decision_id=str(uuid.uuid4()), interruption_id=item.interruption_id, tenant_id=item.tenant_id,
                     project_id=item.project_id, decision="reject", source="cancel",
-                    decided_at=datetime.now(timezone.utc)))
+                    decided_at=datetime.now(timezone.utc)), **self._owned())
             except Exception:  # noqa: BLE001 - decided already, or the store refused: the cancellation decides
                 pass
 
@@ -914,7 +941,13 @@ def _rejection_text(decision: Any) -> str:
 def _requested(item: RunInterruption) -> dict[str, Any]:
     """ApprovalRequested: the interruption, never the arguments (FR-114)."""
     return {"interruption": item.interruption_id, "tool_call_id": item.tool_call_id, "tool_name": item.tool_name,
-            "agent_id": item.agent_id, "node_id": item.node_id, "trigger": item.trigger}
+            "agent_id": item.agent_id, "node_id": item.node_id, "trigger": item.trigger,
+            "expires_at": _when(item.expires_at)}
+
+
+def _when(at: Any) -> str | None:
+    """An interruption's expiry as an event carries it: as stored, ISO 8601 (FR-192)."""
+    return None if at is None else at.isoformat()
 
 
 def _decided(item: RunInterruption, decision: Any) -> dict[str, Any]:

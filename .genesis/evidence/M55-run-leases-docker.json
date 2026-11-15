@@ -1,0 +1,22 @@
+{
+  "task": "M55-run-leases",
+  "gate": "docker",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py -m docker -q -p no:cacheprovider",
+  "started_at": "2026-11-15T09:14:39.633Z",
+  "observed_at": "2026-11-15T11:08:20.360Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "........................................................................ [ 33%]\r\n........................................................................ [ 66%]\r\n........................................................................ [ 99%]\r\n..                                                                       [100%]\r\n218 passed, 1405 deselected in 6819.04s (1:53:39)\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "a69522298cd27b6554b7cfe6d057b1aa3d02cf7b",
+    "dirty": true
+  },
+  "source_hash": "8883f99c179361a35e700387582f81dcfe1820af6eb0a89d649b98f17667eedd",
+  "environment": {
+    "node": "v20.10.0",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "059a0afefad36e16cb7f200dcf9c6c7957217d023091d48b05b7e96d951c8047"
+}

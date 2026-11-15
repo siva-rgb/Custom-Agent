@@ -1008,10 +1008,13 @@ def test_stores_open_no_connections_of_their_own():
 
     from agentsdk import postgres
 
-    assert "psycopg.connect(" not in inspect.getsource(postgres), (
+    # M55 (NFR-55, B1): one direct connect, the lease renewer's own (P6-D14), which
+    # its own thread opens and uses, never the event loop this spy watches.
+    assert inspect.getsource(postgres).count("psycopg.connect(") == 1, (
         "postgres.py opens a connection outside the pool, which the event-loop "
         "spy cannot see"
     )
+    assert "psycopg.connect(" in inspect.getsource(postgres.PostgresRunStore.lease_connection)
 
 
 async def test_no_store_call_runs_on_the_event_loop_thread_on_any_run_path(monkeypatch):

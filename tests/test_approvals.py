@@ -661,7 +661,12 @@ async def test_decide_refuses_an_expired_interruption_and_one_no_run_waits_on():
         await rows_runner.decide(TENANT, PROJECT, idle.interruption_id, approve=True, principal=APPROVER)
     with pytest.raises(InterruptionExpired):
         await rows_runner.decide(TENANT, PROJECT, late.interruption_id, approve=True, principal=APPROVER)
-    assert all(v.decision is None for v in await rows_runner.interruptions(TENANT, PROJECT, pending_only=False))
+    # M55 (FR-192, NFR-55): a decide that finds one expired records its expiry decision; the idle
+    # one's refusal still records nothing.
+    seen = {v.interruption.interruption_id: v.decision for v in
+            await rows_runner.interruptions(TENANT, PROJECT, pending_only=False)}
+    assert seen[idle.interruption_id] is None
+    assert (seen[late.interruption_id].decision, seen[late.interruption_id].source) == ("reject", "expiry")
 
 
 async def test_a_handle_decides_only_its_own_runs_interruptions():

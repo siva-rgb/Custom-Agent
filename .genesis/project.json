@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-11-13T07:33:56.844Z"
+    "updated_at": "2026-11-15T11:23:34.584Z"
   },
   "policy": {
     "ponytail": "full",
@@ -25,7 +25,7 @@
   "lifecycle": {
     "phase": "build",
     "status": "active",
-    "active_task": "M55-run-leases",
+    "active_task": "M56-claim-leases",
     "blocker": null,
     "next_action": "Run the task pre-flight."
   },
@@ -34,8 +34,8 @@
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-11-13T07:33:23.116Z",
-      "source_hash": "d663282950e5d422b70bc0f425667e17f060f592b974b50bfc23163b2197c219",
+      "at": "2026-11-14T18:09:27.988Z",
+      "source_hash": "bde783eb97cc365594e9a9fe897867a4fbf2d49458403a89dd1ce4b3058e2296",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -416,13 +416,13 @@
       ]
     },
     "plan_check": {
-      "at": "2026-11-13T07:33:48.047Z",
+      "at": "2026-11-14T18:24:18.828Z",
       "source_hash": "9277329a47ea170ef3652b00f88fc0d832e50b106e5c273fb14a58eebadb7b58"
     },
     "plan_approval": {
       "human": "siva-rgb (owner)",
-      "reason": "FR-193 (planned stops) and the detach checks of FR-194 and AC-113 moved from M55 to M57, which adds the paused_turns record they need; owner, 2026-11-13.",
-      "at": "2026-11-13T07:33:48.260Z",
+      "reason": "M55 round 2 review F-B (Opus 5): NFR-55 names the milestone that makes each licensed test edit; M55 makes only its own",
+      "at": "2026-11-14T18:24:19.033Z",
       "source_hash": "9277329a47ea170ef3652b00f88fc0d832e50b106e5c273fb14a58eebadb7b58"
     }
   },
@@ -810,12 +810,12 @@
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "d663282950e5d422b70bc0f425667e17f060f592b974b50bfc23163b2197c219",
+      "source_hash": "bde783eb97cc365594e9a9fe897867a4fbf2d49458403a89dd1ce4b3058e2296",
       "approval": {
         "human": "siva-rgb (owner)",
-        "reason": "FR-193 (planned stops) and the detach checks of FR-194 and AC-113 moved from M55 to M57, which adds the paused_turns record they need; owner, 2026-11-13.",
-        "at": "2026-11-13T07:33:47.812Z",
-        "source_hash": "d663282950e5d422b70bc0f425667e17f060f592b974b50bfc23163b2197c219"
+        "reason": "M55 round 2 review F-B (Opus 5): NFR-55 names the milestone that makes each licensed test edit; M55 makes only its own",
+        "at": "2026-11-14T18:24:18.560Z",
+        "source_hash": "bde783eb97cc365594e9a9fe897867a4fbf2d49458403a89dd1ce4b3058e2296"
       }
     }
   ],
@@ -2967,6 +2967,46 @@
       "status": "accepted",
       "source": "owner answer 2026-11-13",
       "recorded_at": "2026-11-13T07:33:56.843Z"
+    },
+    {
+      "id": "DECISION-b80c553a",
+      "title": "M55 mutation run and pre-review: B1-B3, S1-S4 repaired in M55",
+      "text": "M55 pre-review (Fable 5.2, runtime probes, read-only; one attempt lost to an API 403 and retried): 3 blocking, 4 should-fix, 6 nits; the owned-write conditioning held under a race of about 2,400 writes per round. All verified first-hand by rerunning the reviewer's probes. Repaired in M55: B1 the MCP input path's interruption and decision writes are owned and a taken-over run writes no cancel; B2 both terminal paths call _still_owned before ending anything (it tells a run already known lost at once, else confirms in the store) and _safe_emit/_safe_finish re-raise RunLeaseLost; B3 expiry decided by kind (approval reject, input request cancel, source expiry) on both stores -- FR-192's wording to be corrected at M55's close (owner); S1 RunControl.store marks lease loss however the failure leaves the shielded wait; S2 aclose() closes the renewer softly: live runs keep their lease until they end (owner); S4 a person's decision lands only while unexpired, checked in the write's own transaction; N1 the wait re-reads every 4.5 s; N2 clock_timestamp() for the stored expiry; N5 RunLeaseLost exported. Declared (owner): N3 a taken-over parent's child ends cancelled with its own writes; N4 a takeover between the terminal event and the terminal row. Declared: S3 InterruptionNotWaiting is reachable in memory only through private attributes, so example 46's offline mode proves UnknownInterruption; N6 the wait times itself by the process's expiry while the store judges expiry. The regression then found _owned, confirm and the terminal write treating a missing run row (a failed start) as a takeover: only another owner is one now. Mutation: 35 mutants, all killed (after strengthening vacuous B2 tests and deleting redundant _driven branches). Approved-test edits beyond NFR-55's list, by the owner's decisions: tests/test_telemetry.py (owner dropped as an id), tests/test_interruption_record.py (stored expiry), tests/test_mcp_client.py (MCP wait inventory text). Regression 3957 passed.",
+      "status": "accepted",
+      "source": "scratchpad m55 prereview/, mutate1-6.txt, regression4.txt",
+      "recorded_at": "2026-11-13T17:11:30.086Z"
+    },
+    {
+      "id": "DECISION-89f01f62",
+      "title": "M55 round-2 pre-review (Sonnet 5.5) and mutation run: B1 and NB1-NB5 repaired, 68 of 68 mutants killed",
+      "text": "Sonnet 5.5 pre-reviewed the round-1 repairs: every round-1 item (Opus F1-F13, Fable M5, M6, M9) held; F4 held at store level only (NB2) and F3 left a window (NB3). B1 (blocking): the F1 renewer connection broke tests/test_phase2_readiness.py's no-direct-connect test; owner chose to amend the test to allow exactly the one connect in PostgresRunStore.lease_connection and list it in NFR-55. NB1: the approval and MCP input waits back off from 0.05 s to 1 s once past the expiry by the process clock (was a flat 1 s). NB2: run-level tests check that every interruption write a run makes carries its owner (loop request, standing, expiry, cancel; MCP unsupported, cancel). NB3: _still_owned re-checks lease_lost after its confirm. NB4: the renewer closes its connection while it holds no run, and close() and the last release() wake it. NB5: NFR-55 lists the test_interruption_record, test_telemetry and test_mcp_client edits; example 46 check 1 is bounded at 5 s, as labelled. Affected suites: 979 passed. Mutation run: 68 mutants, 67 killed at first; 'known loss asked again' survived because the NB3 re-check subsumes it, so the test now asserts a run known lost does not ask the store again, and it is killed by that assertion. Spec and plan re-approved by the owner.",
+      "status": "accepted",
+      "source": "scratchpad m55/mutate8.txt, m55/r2pre_suites.txt, pre-review report ac2cd08a764c72f1c",
+      "recorded_at": "2026-11-14T12:57:57.488Z"
+    },
+    {
+      "id": "DECISION-fe7af94a",
+      "title": "M55 round 2 review (Opus 5): approved, five non-blocking findings repaired in M55",
+      "text": "Opus 5 approved round 2 with nothing blocking; under DECISION-c697f36c it is the last round. Owner choices 2026-11-14: F-A every check of example 46 (four postgres, one offline) records a FAIL naming the exception type for any step that raises and the others still run (wider than reported: check 3's result timeout also escaped); F-C lease_connection refuses on an event loop thread as _checkout does; F-B NFR-55 names the milestone making each licensed test edit (spec and plan re-approved by the owner); F-D statement_timeout exactly a third of the lease in ms, connect_timeout whole seconds rounded down, at least 1; F-E the dead except-break in RunControl.store removed. Seven new mutants (75 in all, sites unique) each killed by its test; affected suites 1370 passed before the offline test was narrowed to its subject (its renewer-thread verdict is process-wide; the example's own process proves it). The owner re-approves independent-review after the gates pass at the final hash.",
+      "status": "accepted",
+      "source": "M55 round 2 review",
+      "recorded_at": "2026-11-14T18:25:47.471Z"
+    },
+    {
+      "id": "DECISION-99e58ce0",
+      "title": "M55 final gates: one Docker failure in example 41's live rebinding check, isolated, gates rerun unchanged (owner)",
+      "text": "Gates on source hash 613705b7 after the round-2 review repairs (DECISION-fe7af94a): unit 71 passed, regression 3981 passed, docker 217 passed and 1 failed: test_on_docker_example_41_holds_every_check seed 9, the proxy was never handed both answers of the live rbndr.us name, only allowed, so the attack's precondition went unmet (an upstream resolver holding one answer, DECISION-429f053c); no private connection. M55 touches no egress or DNS code; Kernel-Power logged no standby in the window. Owner chose to isolate then rerun unchanged, as DECISION-08a56b57: the example 41 Docker test alone, 20 parametrized cases including seed 9, passed 3 of 3 runs (60 of 60). Gates rerun unchanged at the same hash.",
+      "status": "accepted",
+      "source": "M55 final gates",
+      "recorded_at": "2026-11-15T03:50:25.890Z"
+    },
+    {
+      "id": "DECISION-9efce7b3",
+      "title": "M55 README row for example 46, found before commit; gates and review refreshed (owner)",
+      "text": "Before committing M55 the README's examples table was found to lack example 46, which every earlier example has (M48 to M54 added only their example row). Owner chose to add it inside M55 and refresh its proof: the row added, the 17 test files that read README.md passed (1270), then the three gates rerun on the done task (genesis gate takes a task id, so M55 is not reopened and M56 stays the only active task), and the owner re-approves independent-review at the new hash before the commit.",
+      "status": "accepted",
+      "source": "M55 commit",
+      "recorded_at": "2026-11-15T08:26:37.260Z"
     }
   ],
   "knowledge": [
@@ -4415,9 +4455,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb (owner)",
-            "reason": "FR-193 (planned stops) and the detach checks of FR-194 and AC-113 moved from M55 to M57, which adds the paused_turns record they need; owner, 2026-11-13.",
-            "source_hash": "c38ee95a83d5e59bc6a65f8ce74e6fe62755c30f7c079fa38d8f3e24165f96e1",
-            "observed_at": "2026-11-13T07:33:47.812Z"
+            "reason": "M55 round 2 review F-B (Opus 5): NFR-55 names the milestone that makes each licensed test edit; M55 makes only its own",
+            "source_hash": "44298761a8d7bad2d5f7fe8d14876f75dd3170caf2f5cd122cd9c25f3550ab5f",
+            "observed_at": "2026-11-14T18:24:18.560Z"
           }
         }
       ],
@@ -4427,7 +4467,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-11-13T07:33:47.812Z"
+      "updated_at": "2026-11-14T18:24:18.560Z"
     },
     {
       "id": "M1-primitives",
@@ -8308,7 +8348,7 @@
     {
       "id": "M55-run-leases",
       "outcome": "On Postgres each run carries an owner and a renewed lease; any Runner in the tenancy decides a pause; a taken-over run stops without writing",
-      "state": "active",
+      "state": "done",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -8328,29 +8368,49 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_run_leases.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M55-run-leases-unit.json",
+            "source_hash": "8883f99c179361a35e700387582f81dcfe1820af6eb0a89d649b98f17667eedd",
+            "hash": "12b9803e84bf4559805b1e7a98c03373763264b8432c72a8e9703b791244b28d",
+            "observed_at": "2026-11-15T08:29:53.254Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M55-run-leases-regression.json",
+            "source_hash": "8883f99c179361a35e700387582f81dcfe1820af6eb0a89d649b98f17667eedd",
+            "hash": "419d67d5948b70ab194c55266f695dee3125a3c93c5e48986101c8f0bbfd4840",
+            "observed_at": "2026-11-15T09:14:39.379Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M55-run-leases-docker.json",
+            "source_hash": "8883f99c179361a35e700387582f81dcfe1820af6eb0a89d649b98f17667eedd",
+            "hash": "059a0afefad36e16cb7f200dcf9c6c7957217d023091d48b05b7e96d951c8047",
+            "observed_at": "2026-11-15T11:08:20.360Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "README row for example 46 added after the round 2 approval (DECISION-9efce7b3); all three gates pass at 8883f99c; review re-approved by the owner",
+            "source_hash": "8883f99c179361a35e700387582f81dcfe1820af6eb0a89d649b98f17667eedd",
+            "observed_at": "2026-11-15T11:23:34.160Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -8359,12 +8419,12 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-13T07:21:20.598Z",
-      "updated_at": "2026-11-13T07:21:20.598Z"
+      "updated_at": "2026-11-15T11:08:20.922Z"
     },
     {
       "id": "M56-claim-leases",
       "outcome": "Claim-locks hold leases instead of pooled connections: one holder per key across processes, a dead holder lapses, a stale holder write is refused, closing C6 and FR-95",
-      "state": "queued",
+      "state": "active",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -10646,18 +10706,90 @@
       "human": "siva-rgb (owner)",
       "reason": "FR-193 depends on M57's paused_turns record; moving it, with the detach parts of FR-194 and AC-113, to M57 (owner, 2026-11-13) before M55's code",
       "revision": null
+    },
+    {
+      "id": "7f658f86-2722-4352-8fde-76419c2f781e",
+      "at": "2026-11-14T04:07:18.733Z",
+      "action": "reject",
+      "task": "M55-run-leases",
+      "human": "Opus 5 independent L4 reviewer, M55 round 1",
+      "reason": "Three reachable departures from the approved text, each measured. 1) P6-D14 requires the renewer to renew on a connection of its own; renew and owners both take the shared 32-connection pool, and with that pool occupied a live run lease lapsed and owner_live read false for 6.7 s until the pool freed. 2) FR-192 requires expiry judged and written by the database clock; the MCP input wait judges it with the process clock against a local item whose stored expiry it discards, and writes the expiry decision through append_decision with no WHERE expires_at less-or-equal now, which I measured landing on an interruption the database said had 59.97 s left, and it re-reads every 5.0 s against at most 5 s while the approval path uses 4.5 s. 3) FR-191 forbids a workspace removal once a lease is lost, yet the success terminal path makes no check where the failure and cancel paths call still-owned: a takeover committed before it removed the workspace as run-ended and then raised RunLeaseLost. Non-blocking: the four owned-write classes the gate misses had their conditioning removed together and 47 plus 164 tests still passed; Postgres puts the expiry check before already-decided, unlike the in-memory store; the owner start field is a random token, not the process start time; the renewer callback keeps an abandoned loop Runner alive so a dead run renews for ever and reads owner_live true; FR-194 offline mode proves neither named refusal and RunNotResumable is nowhere in the tree; example 46 check 1 aborts rather than fails without its subject; nothing now names the newest migration. Sound: owned writes hold FOR SHARE in the same transaction and a claim blocked for the whole hold; a takeover during a compaction wrote nothing after; expiry races gave exactly one row in 8 of 8 rounds; cross-tenancy refusals name nothing; a run whose row is gone cannot write; budget columns never landed after a takeover. Every row, process and folder removed; the tree is byte-identical.",
+      "revision": null
+    },
+    {
+      "id": "81b46951-62bf-495b-9ce9-6b76a6c89f76",
+      "at": "2026-11-14T04:24:36.830Z",
+      "action": "resume",
+      "task": "M55-run-leases",
+      "human": "siva-rgb (owner)",
+      "reason": "M55 round 1 rejected by Opus 5 (F1 renewer on the shared pool, F2 MCP wait not under FR-192, F3 success path removes a lost run's workspace); repairs follow in M55, then round 2",
+      "revision": null
+    },
+    {
+      "id": "478f24a4-16d4-467f-bade-866260c94925",
+      "at": "2026-11-14T07:12:13.877Z",
+      "action": "requeue",
+      "task": "M55-run-leases",
+      "human": "siva-rgb (owner)",
+      "reason": "M55 round 1 (Opus 5, rejected): FR-191 unconditioned list adds MCP tool versions and acceptances (F13); FR-192 expiry by kind and the stored expires_at carried in ApprovalRequested, InputRequested and InputAnswered (F12, pre-review B3); FR-194 RunNotResumable offline proof moves to example 47 and in-memory InterruptionNotWaiting declared (F8); AC-113 resume clause moves to AC-115; owner decisions 2026-11-14",
+      "revision": null
+    },
+    {
+      "id": "bea018d5-6202-44a7-9474-e797d4444909",
+      "at": "2026-11-14T10:57:43.357Z",
+      "action": "requeue",
+      "task": "M55-run-leases",
+      "human": null,
+      "reason": "M55 round-2 pre-review (Sonnet 5.5): SPEC NFR-55 amended for B1 and NB5; requeued before spec re-approval",
+      "revision": null
+    },
+    {
+      "id": "dd78cba4-3b25-490b-8a9c-4cc6ff22356a",
+      "at": "2026-11-14T17:44:00.409Z",
+      "action": "approve",
+      "task": "M55-run-leases",
+      "human": "Opus 5 independent L4 reviewer (M55 round 2)",
+      "reason": "Independent L4 review round 2, Opus 5, fresh session, no memory of round 1. Verified first hand on Postgres: AC-113 lease lifecycle, taken with the row, renewed while live, renewed again after lapsing while still owned, cleared at the terminal write and never restored; RunLeaseLost raised from result and from Runner.run naming the new owner, with no write landing after, the row left running under the new owner and the workspace kept, on the success, failure and cancellation paths and during a model call, a tool call, an approval wait and a parallel batch; all seven owned write classes land under the live owner and refuse a replaced one with RunLeaseLost; the lease check after the approval wait stops a taken over run before its approved tool runs; expiry judged by the database clock in both skew directions, decided once and by kind on both stores, re-reads inside 4.5 s with no spin and a graduated back off; FR-192 refusals for a child, an ended run and another tenancy, naming no other tenancy run, and Runner.interruptions writes nothing; the renewer renews on its own connection with the shared pool full, closes it within 0.1 s of the last release, keeps renewing after aclose with a run in flight and ends on collection with the abandoned run no longer renewed; NFR-55 identical event, message and manifest shape in memory and on Postgres, and no lease without Postgres persistence. Example 46 passes 4 of 4 on Postgres and 2 of 2 offline and leaves no rows. Three mutants applied with proof and restored byte for byte, all killed behaviourally: known loss asked again, MCP expiry not owned, MCP cancel not owned. Nothing blocking. Non blocking findings for the implementing session: example 46 check 4 aborts with an uncaught InterruptionAlreadyDecided rather than recording a FAIL when its subject is removed, so AC-113 each fails without its subject holds in effect, exit 1 and the gate test fails, but not in form, and the other three results are suppressed, so apply the round 1 F11 guard to checks 2 and 4; NFR-55 lists edits only the whole increment can make, with no wording to say so; the amended no direct connect test allows one connect without proving it is off the event loop thread, measured safe today with one hit on the renewer thread only; lease_connection truncates its timeout to 1 s at the minimum lease. Database, processes, Docker and temp folders returned to the measured baseline.",
+      "revision": null
+    },
+    {
+      "id": "9771cd53-27ba-43e7-b80e-a62702514abb",
+      "at": "2026-11-14T18:08:44.053Z",
+      "action": "requeue",
+      "task": "M55-run-leases",
+      "human": "siva-rgb (owner)",
+      "reason": "M55 round 2 review F-B: NFR-55 wording names the milestone of each licensed test edit; SPEC re-approval follows",
+      "revision": null
+    },
+    {
+      "id": "10aa7d30-b4c0-4722-a398-d69d872cb54b",
+      "at": "2026-11-15T07:48:06.113Z",
+      "action": "approve",
+      "task": "M55-run-leases",
+      "human": "siva-rgb (owner)",
+      "reason": "Opus 5 approved M55 round 2 with nothing blocking (last round, DECISION-c697f36c); its F-A to F-E repaired in M55 with tests shown failing without them (DECISION-fe7af94a); all three gates pass at 613705b7 after one isolated live-DNS Docker failure rerun unchanged (DECISION-99e58ce0); owner re-approves after the hash moved",
+      "revision": null
+    },
+    {
+      "id": "01fb7385-27c6-462a-8927-4c1eb75118b4",
+      "at": "2026-11-15T11:23:34.160Z",
+      "action": "approve",
+      "task": "M55-run-leases",
+      "human": "siva-rgb (owner)",
+      "reason": "README row for example 46 added after the round 2 approval (DECISION-9efce7b3); all three gates pass at 8883f99c; review re-approved by the owner",
+      "revision": null
     }
   ],
   "discovery": null,
   "checkpoint": {
-    "at": "2026-11-12T12:39:38.902Z",
+    "at": "2026-11-15T11:23:34.474Z",
     "revision": {
-      "commit": "5c29c2d6ba8f109c3362a0b17e5ef82b331485a1",
+      "commit": "a69522298cd27b6554b7cfe6d057b1aa3d02cf7b",
       "dirty": true,
-      "source_hash": "c38e27bb3d0ca2394c83989694c248557bc7739fc947c536e8069371ed6c3df7"
+      "source_hash": "8883f99c179361a35e700387582f81dcfe1820af6eb0a89d649b98f17667eedd"
     },
-    "active_task": null,
-    "next_action": "Review completed work and choose the next bounded outcome."
+    "active_task": "M56-claim-leases",
+    "next_action": "Run the task pre-flight."
   },
   "legacy": null
 }

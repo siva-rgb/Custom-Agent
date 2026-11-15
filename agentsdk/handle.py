@@ -65,6 +65,35 @@ class RunControl:
         self.started_ns: int | None = None
         # The event loop the run belongs to (FR-48), set by Runner.start.
         self.loop: asyncio.AbstractEventLoop | None = None
+        # FR-191 (M55): another owner took the run over. Its work is cancelled and nothing more
+        # is written; the run ends raising RunLeaseLost naming `lost_to`.
+        self.lease_lost = False
+        # FR-191: the run's owner on Postgres, for writes made as the run outside the loop (MCP).
+        self.owner: str | None = None
+        self.lost_to: object = None
+
+    def lose(self, owner: object = None) -> None:
+        """FR-191: the run was taken over. A silent stop: its work is cancelled, from any
+        thread, and no cancellation is recorded. No effect once its terminal event is being
+        written, or once it has ended."""
+        task = self.task
+        if self.lease_lost or self.terminal or (task is not None and task.done()):
+            return
+        self.lease_lost, self.lost_to = True, owner
+        if task is None or not self.started:
+            return
+        loop = self.loop
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if loop is not None and running is not loop:
+            try:
+                loop.call_soon_threadsafe(self._cancel, task)
+            except RuntimeError:  # the loop has closed, and the run with it
+                pass
+        elif task is not asyncio.current_task():
+            task.cancel()
 
     def request(self, reason: object = None) -> None:
         """Ask the run to stop. Idempotent; no effect once the run has ended or its
@@ -104,8 +133,8 @@ class RunControl:
             task.cancel()
 
     def checkpoint(self) -> None:
-        """Stop here if the run has been asked to stop."""
-        if self.requested:
+        """Stop here if the run has been asked to stop, or was taken over (FR-191)."""
+        if self.requested or self.lease_lost:
             raise asyncio.CancelledError()
 
     async def store(self, function: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
@@ -129,6 +158,15 @@ class RunControl:
                         raise
                     absorbed += 1
             return future.result()
+        except Exception as exc:
+            from .errors import RunLeaseLost
+
+            if isinstance(exc, RunLeaseLost):
+                # FR-191: an owned write found the run taken over. Marked here, so a caller that
+                # absorbs the failure still stops the run at its next checkpoint (M55 pre-review
+                # S1: the failure used to leave through the shield, past this mark).
+                self.lease_lost, self.lost_to = True, exc.owner
+            raise
         finally:
             task = asyncio.current_task()
             while absorbed and task is not None and task.cancelling():

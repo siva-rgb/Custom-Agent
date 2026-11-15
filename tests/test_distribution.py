@@ -98,6 +98,7 @@ EXPECTED_EXAMPLES = {
     "44_delegation.py",
     # FR-190 (M54): Phase 5A increment 2's exit signal.
     "45_delegation_contention.py",
+    "46_leases.py",
 }
 
 

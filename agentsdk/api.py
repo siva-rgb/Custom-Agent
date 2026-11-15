@@ -27,7 +27,7 @@ from enum import Enum
 from .compaction import ContextCompactor
 from .context import ContextAssembler
 from .context_policy import ContextPolicy
-from .errors import UnknownMcpServer, UnpricedModel, WorkspaceUnavailable, describe_exception
+from .errors import RunLeaseLost, UnknownMcpServer, UnpricedModel, WorkspaceUnavailable, describe_exception
 from .events import EventSink, EventType, InMemoryEventSink, RunEvent
 from .executor import ToolExecutor
 from .handle import PublishingSink, RunControl, RunHandle, RunState, StoredEmit, through
@@ -481,9 +481,16 @@ class Runner:
         mcp_servers: Sequence[Any] | None = None,
         workspace_provider: WorkspaceProvider | None = None,
         max_concurrent_workspaces: int = 4,
+        lease_seconds: float = 30,
     ) -> None:
         if not model_clients:
             raise ValueError("Runner requires at least one model client")
+        from .leases import checked_lease_seconds
+
+        # FR-191 (M55): how long a run's lease lasts on Postgres, renewed every third of it.
+        self._lease_seconds = checked_lease_seconds(lease_seconds)
+        self._runner_id = uuid.uuid4().hex[:12]
+        self._renewer: Any = None
         # Optional: with no persistence the Runner behaves exactly as before,
         # entirely in memory. Phase 0 must stay runnable without a database.
         self._persistence = persistence
@@ -581,6 +588,24 @@ class Runner:
         # FR-95 (M24): one claim-lock per Runner, across its runs, and across processes
         # through the database when there is one.
         self._claim_lock = ClaimLock(persistence.dsn if persistence is not None else None)
+
+    def _leased(self) -> bool:
+        """FR-191: runs take leases when the Runner records them in Postgres."""
+        from .postgres import PostgresRunStore
+
+        return self._persistence is not None and isinstance(self._persistence.runs, PostgresRunStore)
+
+    def _lease_renewer(self) -> Any:
+        """The Runner's one renewer, made with its first leased run. Stopped by aclose(), and by
+        a finalizer when the Runner is collected: the renewer holds no reference to it (NFR-39)."""
+        if self._renewer is None:
+            import weakref
+
+            from .leases import LeaseRenewer
+
+            self._renewer = LeaseRenewer(self._persistence.runs, self._lease_seconds)
+            weakref.finalize(self, self._renewer.stop)
+        return self._renewer
 
     def _admits(self, tenant_id: str, project_id: str, run_id: str) -> bool:
         return (tenant_id, project_id, run_id) in self._started
@@ -864,12 +889,9 @@ class Runner:
         if view.decision is not None:
             raise InterruptionAlreadyDecided(f"interruption {interruption_id} is already decided")
         item = view.interruption
-        if datetime.now(timezone.utc) >= item.expires_at:
-            raise InterruptionExpired(f"interruption {interruption_id} expired at {item.expires_at.isoformat()}")
-        if not self._approvals.waiting(item.interruption_id):
-            raise InterruptionNotWaiting(f"no run of this Runner is waiting on interruption {interruption_id}")
+        await self._decidable(store, tenant_id, project_id, item, interruption_id)
         made = replace(made, interruption_id=item.interruption_id, decided_at=datetime.now(timezone.utc))
-        await asyncio.to_thread(store.append_decision, made)
+        await self._principal_decision(store, made, tenant_id, project_id)
         # The run is woken once its decision is recorded, whatever happens to a sticky
         # decision after it (M30 review caveat 4).
         self._approvals.wake(item.interruption_id)
@@ -919,10 +941,6 @@ class Runner:
             raise InterruptionKindMismatch(f"interruption {interruption_id} is an approval: decide it with decide")
         if view.decision is not None:
             raise InterruptionAlreadyDecided(f"interruption {interruption_id} is already decided")
-        if datetime.now(timezone.utc) >= item.expires_at:
-            raise InterruptionExpired(f"interruption {interruption_id} expired at {item.expires_at.isoformat()}")
-        if not self._approvals.waiting(item.interruption_id):
-            raise InterruptionNotWaiting(f"no run of this Runner is waiting on interruption {interruption_id}")
         response = None
         form = item.request_payload.get("mode") == "form"
         if action == "accept" and form:
@@ -942,11 +960,41 @@ class Runner:
             response = content
         elif content is not None:
             raise ValueError("content is given only to accept a form")
+        # FR-192: after the kind and the form are checked, so a refusal there writes nothing.
+        await self._decidable(store, tenant_id, project_id, item, interruption_id)
         made = replace(made, interruption_id=item.interruption_id, decided_at=datetime.now(timezone.utc),
                        response=response)
-        await asyncio.to_thread(store.append_decision, made)
+        await self._principal_decision(store, made, tenant_id, project_id)
         self._approvals.wake(item.interruption_id)
         return made
+
+    async def _principal_decision(self, store: Any, made: InterruptionDecision, tenant_id: str, project_id: str) -> None:
+        """Records a person's decision (M55 pre-review S4). One the store refuses because the
+        interruption expired meanwhile has its expiry recorded instead, and is refused InterruptionExpired."""
+        try:
+            await asyncio.to_thread(store.append_decision, made)
+        except InterruptionExpired:
+            await asyncio.to_thread(store.expire, tenant_id, project_id, made.interruption_id)
+            self._approvals.wake(made.interruption_id)
+            raise
+
+    async def _decidable(self, store: Any, tenant_id: str, project_id: str, item: Any, interruption_id: str) -> None:
+        """FR-192 (M55), decide's and respond's last checks before writing. An expired one is
+        decided `expiry` -- by the store's clock, the database's on Postgres -- and refused
+        InterruptionExpired. Then it is decidable if a wait of this Runner holds it or, on
+        Postgres, if its run is a top-level run still running; else InterruptionNotWaiting."""
+        expiry = await asyncio.to_thread(store.expire, tenant_id, project_id, item.interruption_id)
+        if expiry is not None:
+            self._approvals.wake(item.interruption_id)
+            if expiry.source != "expiry":
+                raise InterruptionAlreadyDecided(f"interruption {interruption_id} is already decided")
+            raise InterruptionExpired(f"interruption {interruption_id} expired at {item.expires_at.isoformat()}")
+        if self._approvals.waiting(item.interruption_id):
+            return
+        if await asyncio.to_thread(store.decidable, tenant_id, project_id, item.interruption_id):
+            return
+        raise InterruptionNotWaiting(f"no run of this Runner is waiting on interruption {interruption_id}, and "
+                                     "no other Runner may decide it")
 
     async def interruptions(
         self, tenant_id: str, project_id: str, *, run_id: str | None = None, pending_only: bool = True,
@@ -975,11 +1023,14 @@ class Runner:
         """FR-124 (M33): closes this Runner's MCP connections, whichever loop their runs were on,
         ending their servers and the servers' children; none opens after (NFR-39). FR-151 (M41):
         kills every command and removes every workspace this Runner created, kept ones included;
-        none is created after (NFR-44)."""
+        none is created after (NFR-44). FR-191 (M55): its lease renewer ends once no run of it
+        lives; a run still under way keeps its lease until it ends."""
         try:
             if self._mcp is not None:
                 await self._mcp.aclose()
         finally:
+            if self._renewer is not None:
+                self._renewer.close()  # renews on until no run of it lives (pre-review S2)
             if self._workspaces is not None:
                 await self._workspaces.aclose()
 
@@ -1067,7 +1118,12 @@ class Runner:
     def _open(self, spec: AgentSpec, config: RunConfig) -> _OpenedRun:
         """Everything decided before a run starts; configuration errors raise here."""
         run_id = str(uuid.uuid4())
-        scope = RunScope(run_id=run_id, tenant_id=config.tenant_id, project_id=config.project_id)
+        from .leases import new_owner
+
+        # FR-191 (M55): on Postgres the run is owned, by a value fresh for this acquisition.
+        scope = RunScope(run_id=run_id, tenant_id=config.tenant_id, project_id=config.project_id,
+                         owner=new_owner(self._runner_id) if self._leased() else None,
+                         lease_seconds=self._lease_seconds if self._leased() else None)
         events: EventSink = (
             self._persistence.event_sink_for(scope)
             if self._persistence is not None
@@ -1133,10 +1189,13 @@ class Runner:
         control.started = True
         control.started_at, control.started_ns = wall_clock(), now_ns()
         scope, meter = opened.scope, opened.meter
+        control.owner = scope.owner  # FR-191: for the writes it makes as the run outside the loop
         self._live[scope.run_id] = (events, control, config)
         try:
             return await self._driven(spec, task, config, opened, events, control)
         finally:
+            if self._renewer is not None:
+                self._renewer.release(scope.run_id)  # FR-191: before the run's task ends
             self._live.pop(scope.run_id, None)
             if self._workspaces is not None:
                 self._workspaces.forget(scope.run_id)
@@ -1187,8 +1246,12 @@ class Runner:
                 provider_name=opened.provider_name,
             )
         except asyncio.CancelledError:
+            # FR-191 (M55): a run taken over is told so in _cancelled's first step, _still_owned.
             return await self._cancelled(scope, events, meter, control, config.budget_lease)
         except Exception as exc:  # noqa: BLE001
+            # FR-191 (M55, pre-review B2): a run failing after a takeover hears RunLeaseLost and
+            # ends nothing -- no workspace, event or row.
+            await self._still_owned(scope, control)
             if control.requested and not control.terminal:
                 # Asked to stop first: the run ends as it was asked to, whatever
                 # failed on the way out (FR-50).
@@ -1248,6 +1311,7 @@ class Runner:
         in flight, that call may be billed and reports no usage, so the cost is
         unknown rather than understated (P2-D7, NFR-11).
         """
+        await self._still_owned(scope, control)
         try:
             await self._end_workspace(scope.run_id, events, control)
         except asyncio.CancelledError:
@@ -1329,8 +1393,27 @@ class Runner:
             return
         try:
             await control.store(self._finish, scope, status, usage, cost_usd, budget_spend, price_table_date)
+        except RunLeaseLost:
+            raise  # FR-191: taken over -- the caller hears that, not a status it never recorded
         except Exception:  # noqa: BLE001 - persistence must not mask the real outcome
             pass
+
+    async def _still_owned(self, scope: RunScope, control: RunControl) -> None:
+        """FR-191 (M55 pre-review B2): before a terminal path ends anything -- the workspace, an
+        event, the row -- a leased run confirms it still owns itself, raising RunLeaseLost if not.
+        One already known taken over (the renewer, or an owned write, said so) is not asked again:
+        it is told at once, whether or not the store answers now."""
+        if control.lease_lost:
+            raise RunLeaseLost(scope.run_id, control.lost_to)
+        if scope.owner is not None and self._persistence is not None:
+            try:
+                await control.store(self._persistence.runs.confirm, scope, self._lease_seconds)
+            except RunLeaseLost:
+                raise
+            except Exception:  # noqa: BLE001 - an unreadable store decides nothing: the path goes on
+                pass
+            if control.lease_lost:  # the renewer found the takeover meanwhile (M55 r2 NB3)
+                raise RunLeaseLost(scope.run_id, control.lost_to)
 
     def _finish(
         self,
@@ -1369,9 +1452,11 @@ class Runner:
 
     @staticmethod
     async def _safe_emit(events: EventSink, event_type: EventType, payload: dict, control: RunControl) -> None:
-        """Telemetry must not be able to fail a terminal path."""
+        """Telemetry must not be able to fail a terminal path; a takeover ends it (FR-191)."""
         try:
             await control.store(events.emit, event_type, payload)
+        except RunLeaseLost:
+            raise
         except Exception:  # noqa: BLE001
             pass
 
@@ -1487,6 +1572,9 @@ class Runner:
                     **budget_record,
                 ),
             )
+            if scope.owner is not None:
+                # FR-191: held from the moment its row exists until it ends (_drive releases it).
+                self._lease_renewer().hold(scope.run_id, scope.owner, control.lose)
 
         # EVERY store call leaves the loop, not most of them (FR-20). M7 round 1
         # found this emit, ToolCalled's and the terminal one still made on the
@@ -1626,6 +1714,9 @@ class Runner:
             approval_timeout=float(config.approval_timeout),
             emit_top=self._top_emitter(run_id, ledger_run_id, control),
             tools_refresh=getattr(registry, "refresh", None),
+            owner=scope.owner,
+            confirm=None if scope.owner is None else partial(
+                control.store, self._persistence.runs.confirm, scope, self._lease_seconds),
         )
 
         # Only what the caller set: a run that sets none of M9's options sends
@@ -1652,6 +1743,9 @@ class Runner:
         else:
             status, error = RunStatus.COMPLETED, None
 
+        # FR-191 (M55 r1 F3): the success path, like the failure and cancellation paths, confirms
+        # the lease before it ends anything -- a takeover merely committed is enough to stop it.
+        await self._still_owned(scope, control)
         # FR-50: a cancellation that arrived during the loop's last store writes
         # takes effect here, before the terminal event. Once that event is being
         # written, a cancellation has no effect.

@@ -1011,7 +1011,9 @@ FAILING = {
 
 
 def _scrub(row):
-    return {k: v for k, v in row.items() if k not in {"run_id", "event_id", "message_id", "id", "timestamp"} and not k.endswith("_at")}
+    # M55 (FR-191): a run's owner is a per-acquisition id, dropped as the other ids are.
+    return {k: v for k, v in row.items()
+            if k not in {"run_id", "event_id", "message_id", "id", "timestamp", "owner"} and not k.endswith("_at")}
 
 
 def summary(persistence, result):

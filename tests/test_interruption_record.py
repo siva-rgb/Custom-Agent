@@ -330,9 +330,13 @@ async def test_an_interruption_its_decision_and_a_standing_decision_read_back_fi
     run_id = await run_in(runner)
     item = interruption(run_id)
     rows = store_of(runner)
-    await call(rows.append_interruption, item)
+    stored = await call(rows.append_interruption, item)
     [view] = await call(rows.interruptions, TENANT, PROJECT, run_id=run_id, pending_only=False)
-    assert isinstance(view, InterruptionView) and view.interruption == item and view.decision is None
+    # M55 (FR-192): the store sets the expiry by its own clock -- the database's on Postgres -- as
+    # creation plus the timeout, and returns the item as stored; every other field is the caller's.
+    assert stored is not None and dataclasses.replace(stored, expires_at=item.expires_at) == item
+    assert abs((stored.expires_at - item.created_at).total_seconds() - 3600) < 5
+    assert isinstance(view, InterruptionView) and view.interruption == stored and view.decision is None
     assert view.state == "pending" and view.waiting is False
     made = decision(item, approve=False, message="not that file")
     await call(rows.append_decision, made)

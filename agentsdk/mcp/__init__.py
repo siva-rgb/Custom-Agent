@@ -1357,7 +1357,8 @@ class _Connection:
                                        tenant_id=item.tenant_id, project_id=item.project_id, decision="decline",
                                        source="unsupported", decided_at=datetime.now(timezone.utc))
         store = asking.scope._runner._interruption_store()
-        await asyncio.wait_for(asyncio.to_thread(store.append_interruption, item, decided), _STORE_SECONDS)
+        _, owned = _as_run(asking.scope._runner, item.run_id)
+        await asyncio.wait_for(asyncio.to_thread(store.append_interruption, item, decided, **owned), _STORE_SECONDS)
 
     def _interruption(self, asking: _AskingCall, kind: Any, payload: dict[str, Any]) -> Any:
         from datetime import timedelta
@@ -1377,10 +1378,10 @@ class _Connection:
     async def _ask(self, asking: _AskingCall, kind: str, payload: dict[str, Any]) -> Any:
         """FR-133: records the request on its call's run and waits for its one decision, as the
         loop waits for an approval (FR-115): registered before it is recorded, re-read on each wake,
-        at least every five seconds and at its expiry. Its expiry decides cancel, as does the call
-        ending. None for a request past the third, or one over _MAX_REQUEST, which fails the call
-        with nothing recorded."""
-        from ..interruptions import InterruptionAlreadyDecided, InterruptionDecision
+        at least every 4.5 seconds and at its expiry, which the store's clock judges. Its expiry
+        decides cancel, as does the call ending. None for a request past the third, or one over
+        _MAX_REQUEST, which fails the call with nothing recorded."""
+        from ..interruptions import InterruptionDecision
         from ..outcomes import InterruptionKind
 
         asking.asked += 1
@@ -1395,6 +1396,7 @@ class _Connection:
         item = self._interruption(asking, InterruptionKind(kind), payload)
         runner = asking.scope._runner
         store, waits = runner._interruption_store(), runner._approvals
+        control, owned = _as_run(runner, item.run_id)  # FR-191: written as the run
         tenant_id, project_id, ident = item.tenant_id, item.project_id, item.interruption_id
         event = asyncio.Event()
         waits.register([ident], asyncio.get_running_loop(), event, item.run_id)
@@ -1411,31 +1413,39 @@ class _Connection:
 
         try:
             try:
-                await asyncio.wait_for(asyncio.to_thread(store.append_interruption, item), _STORE_SECONDS)
+                # FR-192: the item as stored -- on Postgres its expiry the database's -- times the
+                # wait and is carried in InputRequested.
+                item = await asyncio.wait_for(asyncio.to_thread(store.append_interruption, item, **owned),
+                                              _STORE_SECONDS) or item
             except Exception:  # noqa: BLE001 - not recorded, so nobody can answer it: the server is told cancel
                 return ended("cancel")
             await self._emit(asking, EventType.INPUT_REQUESTED, _input_event(item))
-            decision = None
+            decision, late = None, 0.05
             while decision is None:
                 event.clear()
+                view = None
                 try:
                     view = await asyncio.wait_for(asyncio.to_thread(store.interruption, tenant_id, project_id, ident),
                                                   _STORE_SECONDS)
                     decision = view.decision
                 except Exception:  # noqa: BLE001 - unread is unanswered: it waits on
                     pass
-                if decision is None and datetime.now(timezone.utc) >= item.expires_at:
+                if decision is None and view is not None and view.state == "expired":
+                    # FR-192 (M55 r1 F2): expired as the store's clock reads it -- the database's on
+                    # Postgres -- and decided `expiry` once, whoever writes it first, as the run.
                     try:
-                        expiry = ended("expiry")
-                        await asyncio.wait_for(asyncio.to_thread(store.append_decision, expiry), _STORE_SECONDS)
-                        decision = expiry
-                    except InterruptionAlreadyDecided:
-                        continue  # answered first: read on the next pass
+                        decision = await asyncio.wait_for(
+                            asyncio.to_thread(store.expire, tenant_id, project_id, ident, **owned), _STORE_SECONDS)
                     except Exception:  # noqa: BLE001 - unrecorded, so still unanswered
                         pass
                 if decision is None:
+                    # Within 4.5 s (FR-192's 5 s, less a read), or the time left; past the expiry by
+                    # this process's clock but not yet by the store's, soon, then backing off to once
+                    # a second, never a spin (M55 r1 F10, r2 NB1).
                     left = (item.expires_at - datetime.now(timezone.utc)).total_seconds()
-                    pause = 5.0 if left > 5.0 else (left if left > 0.01 else 0.01)
+                    pause = 4.5 if left > 4.5 else (left if left > 0 else late)
+                    if left <= 0:
+                        late = late * 2 if late < 0.5 else 1.0
                     try:
                         await asyncio.wait_for(event.wait(), timeout=pause)
                     except TimeoutError:
@@ -1446,8 +1456,10 @@ class _Connection:
             # write is a task of its own: on the legacy era this wait runs in the library's anyio
             # task group, whose cancellation every later await here would raise again; the call
             # waits for it as it ends.
-            asking.closings.append(asyncio.get_running_loop().create_task(
-                _quietly(store.append_decision, ended("cancel"))))
+            # FR-191 (M55 pre-review B1): a run taken over writes no cancel; its new owner decides.
+            if control is None or not control.lease_lost:
+                asking.closings.append(asyncio.get_running_loop().create_task(
+                    _quietly(store.append_decision, ended("cancel"), **owned)))
             raise
         finally:
             asking.waiting -= 1
@@ -1738,10 +1750,10 @@ def answer_problem(content: Any) -> str | None:
     return None
 
 
-async def _quietly(write: Any, *args: Any) -> None:
+async def _quietly(write: Any, *args: Any, **kwargs: Any) -> None:
     """A store write on a worker thread, within the store bound; a failure leaves it unwritten."""
     with contextlib.suppress(Exception):
-        await asyncio.wait_for(asyncio.to_thread(write, *args), _STORE_SECONDS)
+        await asyncio.wait_for(asyncio.to_thread(write, *args, **kwargs), _STORE_SECONDS)
 
 
 def _refused(reason: str | None) -> Any:
@@ -1758,10 +1770,21 @@ def _request_size(payload: dict[str, Any]) -> int:
     return len(json.dumps({key: payload[key] for key in ("message", "requested_schema", "url") if key in payload}))
 
 
+def _as_run(runner: Any, run_id: Any) -> tuple[Any, dict[str, Any]]:
+    """FR-191 (M55): a live run's control, and the owner keyword for a write made as that run --
+    empty off Postgres, so such a run calls its store exactly as before (NFR-55)."""
+    live = runner._live.get(str(run_id))
+    control = None if live is None else live[1]
+    owner = None if control is None else control.owner
+    return control, ({} if owner is None else {"owner": owner})
+
+
 def _input_event(item: Any) -> dict[str, Any]:
-    """InputRequested and InputAnswered: the request named, never its content or the response."""
+    """InputRequested and InputAnswered: the request named, never its content or the response,
+    and its expiry as stored (FR-192)."""
     return {"interruption_id": item.interruption_id, "kind": item.kind.value,
-            "alias": item.request_payload.get("alias"), "tool": item.tool_name}
+            "alias": item.request_payload.get("alias"), "tool": item.tool_name,
+            "expires_at": None if item.expires_at is None else item.expires_at.isoformat()}
 
 
 def _clock_of(asking: _AskingCall) -> Any:

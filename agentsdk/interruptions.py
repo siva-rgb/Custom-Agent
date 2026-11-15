@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import threading
+import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -237,6 +238,8 @@ class InterruptionView:
     decision: InterruptionDecision | None
     state: str
     waiting: bool = False
+    # FR-192 (M55): its run's owner holds a live lease. Only Postgres knows; False elsewhere.
+    owner_live: bool = False
 
 
 def checked_interruption(item: Any) -> RunInterruption:
@@ -346,10 +349,12 @@ class InMemoryInterruptionStore:
         if not self._runs(tenant_id, project_id, run_id):
             raise LookupError(f"run {run_id} is not a run of this tenant and project")
 
-    def append_interruption(self, item: RunInterruption, decision: InterruptionDecision | None = None) -> None:
+    def append_interruption(self, item: RunInterruption, decision: InterruptionDecision | None = None, *,
+                            owner: str | None = None) -> RunInterruption:
         """Records an interruption and, with `decision` -- the standing decision covering it
         (FR-114) -- its decision in the same step, so it is never seen pending. Everything
-        is checked before anything is recorded."""
+        is checked before anything is recorded. Returns it as recorded; `owner` is Postgres's
+        (FR-191) and has no meaning here."""
         item = checked_interruption(item)
         if decision is not None and (not isinstance(decision, InterruptionDecision)
                                      or decision.interruption_id != item.interruption_id):
@@ -365,14 +370,20 @@ class InMemoryInterruptionStore:
             self._interruptions[item.interruption_id] = _copied(item)
             if decision is not None:
                 self._decisions[item.interruption_id] = decision
+        return _copied(item)
 
-    def append_decision(self, decision: InterruptionDecision) -> None:
+    def append_decision(self, decision: InterruptionDecision, *, owner: str | None = None) -> None:
         if not isinstance(decision, InterruptionDecision):
             raise ValueError(f"a decision must be an InterruptionDecision, got {type(decision).__name__}")
         with self._lock:
-            self._decision_checked(self._interruptions.get(decision.interruption_id), decision)
+            item = self._interruptions.get(decision.interruption_id)
+            self._decision_checked(item, decision)
             if decision.interruption_id in self._decisions:
                 raise InterruptionAlreadyDecided(f"interruption {decision.interruption_id} is already decided")
+            if (decision.source == "principal" and item.expires_at is not None
+                    and datetime.now(timezone.utc) >= item.expires_at):
+                # M55 pre-review S4: as Postgres refuses it, by this process's clock.
+                raise InterruptionExpired(f"interruption {decision.interruption_id} has expired")
             self._decisions[decision.interruption_id] = decision
 
     def _decision_checked(self, item: RunInterruption | None, decision: InterruptionDecision) -> None:
@@ -384,6 +395,29 @@ class InMemoryInterruptionStore:
         if decision.standing_id is not None and not any(
                 s.standing_id == decision.standing_id and s.run_id == item.run_id for s in self._standing):
             raise LookupError(f"standing decision {decision.standing_id} is not one of this run's")
+
+    def expire(self, tenant_id: str, project_id: str, interruption_id: str, *,
+               owner: str | None = None) -> InterruptionDecision | None:
+        """FR-192 (M55): the interruption's expiry decision if it has expired by this process's
+        clock -- recorded now, `reject` from source `expiry`, unless a decision exists -- else None."""
+        key = canonical_id(interruption_id) if isinstance(interruption_id, str) else None
+        with self._lock:
+            item = self._interruptions.get(key) if key else None
+            if item is None or (item.tenant_id, item.project_id) != (tenant_id, project_id):
+                raise UnknownInterruption(f"no interruption {interruption_id} in this tenant and project")
+            if item.expires_at is None or datetime.now(timezone.utc) < item.expires_at:
+                return None
+            if key not in self._decisions:
+                # By kind (M55 pre-review B3): an input request expires cancelled (FR-133).
+                self._decisions[key] = InterruptionDecision(
+                    decision_id=str(uuid.uuid4()), interruption_id=key, tenant_id=tenant_id, project_id=project_id,
+                    decision="cancel" if item.kind in INPUT_KINDS else "reject", source="expiry",
+                    decided_at=datetime.now(timezone.utc))
+            return self._decisions[key]
+
+    def decidable(self, tenant_id: str, project_id: str, interruption_id: str) -> bool:
+        """FR-192: only Postgres lets a Runner decide what no wait of its own holds."""
+        return False
 
     def append_standing(self, standing: StandingDecision) -> StandingDecision:
         if not isinstance(standing, StandingDecision):
