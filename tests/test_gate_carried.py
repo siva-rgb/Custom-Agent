@@ -39,7 +39,8 @@ REPO = Path(__file__).resolve().parent.parent
 
 def held_locks() -> int:
     with psycopg.connect(DSN) as conn:
-        return conn.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 4").fetchone()[0]
+        # FR-195 (M56, NFR-55): the claim-lock's hold is a lease row, an advisory lock before.
+        return conn.execute("SELECT count(*) FROM claim_leases").fetchone()[0]
 
 
 def in_use(settled: bool = True) -> int:
@@ -151,13 +152,13 @@ async def test_w2_an_interrupt_delivered_while_the_lock_is_taken_is_raised_once_
     taken, go_on = threading.Event(), threading.Event()
 
     def slow_try(pool, key):
-        got = claimlock._try_lock(pool, key)
+        got = claimlock._take(DSN, key, 30, None)
         taken.set()
         go_on.wait(10)  # the lock is held, and the caller has not heard so
         return got
 
     before_locks, before_use = await asyncio.to_thread(held_locks), await asyncio.to_thread(in_use)
-    coro = claimlock._completed(asyncio.to_thread(slow_try, pool, key), lambda c: claimlock._release(pool, c, key))
+    coro = claimlock._completed(asyncio.to_thread(slow_try, pool, key), lambda c: claimlock._release(DSN, key, c[0]))
 
     def when():
         if taken.is_set():
@@ -172,7 +173,7 @@ async def test_w2_an_interrupt_delivered_while_the_lock_is_taken_is_raised_once_
         raised = True
     else:
         if got is not None:  # swallowed: the caller holds a lock nobody will release
-            await asyncio.to_thread(claimlock._release, pool, got, key)
+            await asyncio.to_thread(claimlock._release, DSN, key, got[0])
     assert raised, "the interrupt was swallowed"
     assert go_on.is_set(), "raised before the thread's work finished"
     assert await asyncio.to_thread(held_locks) == before_locks, "the lock was left held"
@@ -375,7 +376,8 @@ def test_example_21s_taint_check_fails_against_a_clean_provenance():
 
 
 # =================================================================================================
-# Declared: W1, C6 (B2 is asserted by test_claim_lock_followup.py's test_c4)
+# Declared: W1; C6, declared here at M25, is settled by M56's claim leases (FR-195)
+# (B2 is asserted by test_claim_lock_followup.py's test_c4)
 # =================================================================================================
 
 
@@ -396,7 +398,7 @@ async def test_w1_declared_a_cancelled_call_waits_for_its_thread_however_long_it
         await task
 
 
-async def test_c6_declared_a_holder_keeps_its_pooled_connection_while_its_operation_runs():
+async def test_c6_settled_a_holder_keeps_no_pooled_connection_while_its_operation_runs():
     before = await asyncio.to_thread(in_use)
     seen = []
 
@@ -405,5 +407,5 @@ async def test_c6_declared_a_holder_keeps_its_pooled_connection_while_its_operat
         return "done"
 
     assert await ClaimLock(DSN).run(lock_key("fetch", "SYN-m25", str(uuid.uuid4())), op) == "done"
-    assert seen == [before + 1], (before, seen)
+    assert seen == [before], (before, seen)
     assert await asyncio.to_thread(in_use) == before

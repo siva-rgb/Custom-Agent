@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-11-15T11:23:34.584Z"
+    "updated_at": "2026-11-16T12:15:31.659Z"
   },
   "policy": {
     "ponytail": "full",
@@ -25,7 +25,7 @@
   "lifecycle": {
     "phase": "build",
     "status": "active",
-    "active_task": "M56-claim-leases",
+    "active_task": "M57-durable-resume",
     "blocker": null,
     "next_action": "Run the task pre-flight."
   },
@@ -34,8 +34,8 @@
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-11-14T18:09:27.988Z",
-      "source_hash": "bde783eb97cc365594e9a9fe897867a4fbf2d49458403a89dd1ce4b3058e2296",
+      "at": "2026-11-16T08:57:04.568Z",
+      "source_hash": "f152612718b155df5f5b1d9a004ffdd20400824332c4096660cb2c3588539086",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -416,13 +416,13 @@
       ]
     },
     "plan_check": {
-      "at": "2026-11-14T18:24:18.828Z",
+      "at": "2026-11-16T09:23:28.138Z",
       "source_hash": "9277329a47ea170ef3652b00f88fc0d832e50b106e5c273fb14a58eebadb7b58"
     },
     "plan_approval": {
       "human": "siva-rgb (owner)",
-      "reason": "M55 round 2 review F-B (Opus 5): NFR-55 names the milestone that makes each licensed test edit; M55 makes only its own",
-      "at": "2026-11-14T18:24:19.033Z",
+      "reason": "Plan unchanged; re-approved after the NFR-55 amendment for M56 r1 (DECISION-01b88fa4)",
+      "at": "2026-11-16T09:23:28.387Z",
       "source_hash": "9277329a47ea170ef3652b00f88fc0d832e50b106e5c273fb14a58eebadb7b58"
     }
   },
@@ -810,12 +810,12 @@
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "bde783eb97cc365594e9a9fe897867a4fbf2d49458403a89dd1ce4b3058e2296",
+      "source_hash": "f152612718b155df5f5b1d9a004ffdd20400824332c4096660cb2c3588539086",
       "approval": {
         "human": "siva-rgb (owner)",
-        "reason": "M55 round 2 review F-B (Opus 5): NFR-55 names the milestone that makes each licensed test edit; M55 makes only its own",
-        "at": "2026-11-14T18:24:18.560Z",
-        "source_hash": "bde783eb97cc365594e9a9fe897867a4fbf2d49458403a89dd1ce4b3058e2296"
+        "reason": "NFR-55 list amended for M56 r1 F-5 and F-6: the W2 interrupt test and the Docker standing-container kill test (DECISION-01b88fa4)",
+        "at": "2026-11-16T09:23:27.849Z",
+        "source_hash": "f152612718b155df5f5b1d9a004ffdd20400824332c4096660cb2c3588539086"
       }
     }
   ],
@@ -3007,6 +3007,46 @@
       "status": "accepted",
       "source": "M55 commit",
       "recorded_at": "2026-11-15T08:26:37.260Z"
+    },
+    {
+      "id": "DECISION-031b830c",
+      "title": "M56 pre-flight: claim-lease renewer, bound and refused artifact",
+      "text": "Owner, 2026-11-15, M56 pre-flight (FR-195). (1) Renewer: the Runner's one M55 renewer also renews its claim leases, in a second statement per tick, at the Runner's lease_seconds; a ClaimLock(dsn) used without a Runner makes a renewer of its own, taking lease_seconds, so one thread per Runner holds (P6-D14). (2) Bound: the executor hands the call's deadline down through a context variable and the renewer never sets a claim lease's expires_at past it, so a lease lapses at the tool timeout even if its release never runs; a tool with no timeout is renewed while its operation runs. (3) Refused artifact: when a fetch's cache-version write is refused ClaimLeaseLost, the artifact it stored first is deleted by its own id; a crash between the two writes leaves one orphan, declared in the review prompt.",
+      "status": "accepted",
+      "source": "owner, M56 pre-flight AskUserQuestion 2026-11-15",
+      "recorded_at": "2026-11-15T13:45:16.617Z"
+    },
+    {
+      "id": "DECISION-66f9b517",
+      "title": "M56 pre-review repairs: renewer isolation, bound after checkout, non-blocking poll, notes",
+      "text": "Owner, 2026-11-15, after the Fable pre-review of M56 (findings reproduced first-hand). F1: the renewer renews runs first in their own try, and the claims UPDATE takes its rows FOR UPDATE SKIP LOCKED, so a write holding one key's row affects only that key. F2: _take receives the monotonic deadline and computes the time left after its connection is checked out, so neither the first expiry nor the bound includes queueing. F3: a take is INSERT ... ON CONFLICT DO NOTHING, then a conditional UPDATE ... WHERE expires_at < now(), so a poll of a live lease never waits on a write in progress; only a lapsed key's taker waits. N1: the renewer lookup and hold_claim move inside _database's try/finally. N2: Runner.start() and run creation reset the claim lease and deadline context variables, so a run started inside a timed tool or an operation inherits neither. N3: README's claim-lock lines updated (no pooled connection held, leases with expiry, processes across M56 do not exclude each other during an upgrade). N4: the one stray lapsed claim_leases row with key prefix fetch/SYN-m24a is deleted by its exact key. The W2 test edit in test_gate_carried.py is listed in the review prompt.",
+      "status": "accepted",
+      "source": "owner, M56 pre-review AskUserQuestion 2026-11-15",
+      "recorded_at": "2026-11-15T16:06:27.563Z"
+    },
+    {
+      "id": "DECISION-3c2fcaeb",
+      "title": "M56 docker gate: the provider's kill waits, by state, for a container another removal is taking (owner)",
+      "text": "M56's docker gate failed 1 of 218: example 45 (memory) recorded a cancelled command's kill_error as WorkspaceUnavailable. A probe on docker rm showed the Docker provider racing itself: kill() sets the command's kill event, the command's own wait then removes the container while kill() runs its own rm -fv, and one of them always reports removal already in progress (20 of 20 kills at the M55 commit too; it failed about 1 in 10 runs, 3 of 30 on M56, 0 of 40 at M55). kill() then took one inspect as final, so a container the daemon was still removing read as standing. Owner chose to repair it in M56: on a failed rm, kill() polls inspect every 0.1 s until the container is gone, for at most 5 s (inside the manager's 10 s kill bound), and raises only if it still stands; by state, never by docker's message (DECISION-94bfee7c). The daemon check by docker version is kept. Tests: a scripted race (rm exit 1, inspect alive three times then gone) returns with no error and is killed by a no-wait mutant; the standing-container test now asserts it waited, then raised.",
+      "status": "accepted",
+      "source": "M56 docker gate evidence; scratchpad probe m56_rmprobe; owner answer 2026-11-16",
+      "recorded_at": "2026-11-16T02:38:49.613Z"
+    },
+    {
+      "id": "DECISION-01b88fa4",
+      "title": "M56 round 1 (Opus 5) approved; F-1 to F-9 repaired in M56, no further review (owner)",
+      "text": "Round 1 approved with nothing blocking; under DECISION-c697f36c it is the last round and its nine findings are repaired in M56. Verified first-hand: F-1 by probe (a take that waited 8.0 s behind a write's FOR SHARE got a 5 s lease 3.0 s expired), F-3 by mutant (the weakref.finalize deletion survives the 93 unit tests), F-2, F-4, F-5 to F-7 by reading. Owner's choices: F-1/F-2, _take reads clock_timestamp() with the time left at checkout, fixing the bound as a database time; insert and update stamp expires_at = LEAST(clock_timestamp() + lease, bound) and test lapse by clock_timestamp(); a bound already passed takes nothing. F-4, DockerProvider.kill() takes one 8 s deadline at entry; rm, each inspect and the version check run with what remains; when it runs out it raises WorkspaceUnavailable. F-5/F-6, NFR-55's list gains test_workspace_tools.py's standing-container kill test (DECISION-3c2fcaeb) and test_gate_carried.py's W2 interrupt test, as M56 edits; M56 is requeued, the spec and plan re-checked and re-approved by the owner, and the gates and independent-review rerun once at the final hash. F-3, a test that a standalone ClaimLock's renewer thread ends once the lock is collected. F-7, lease added to the EvidenceStore and LedgerStore Protocols' record. F-8, a test that each write under a key carries that key's own lease, for a fetch and a claim. F-9, the PEP 8 blank line.",
+      "status": "accepted",
+      "source": "M56 round 1 review (Opus 5), owner answers 2026-11-16",
+      "recorded_at": "2026-11-16T08:45:33.970Z"
+    },
+    {
+      "id": "DECISION-d53dc09a",
+      "title": "M56 round 1 repairs as built (DECISION-01b88fa4)",
+      "text": "F-1: clock_timestamp() in the update's SET alone did not repair it; the probe still showed a lease 3 s expired after an 8 s wait, because Postgres computes an update's new values before it waits on a row another transaction holds FOR SHARE, and recomputes them only if that row was modified. So _take's update of a lapsed key takes the row first, then a second statement in the same transaction, which cannot wait because the row is now its own, stamps expires_at = LEAST(clock_timestamp() + lease, bound); the probe then showed 4.97 s left of 5 after the 8 s wait. F-2: the bound is a database time read by clock_timestamp() with the time left at checkout; the insert and the restamp take nothing past it, and a restamp past it deletes the row it took, freeing the key. A Python early return for a passed bound and clock_timestamp() in the lease check and in the update's lapse test were tried and removed: neither changes behaviour (the conditions are read before any wait), so no test could tell them apart. F-4: DockerProvider.kill has one 8 s deadline (_KILL_SECONDS); rm, each inspect and the version check run with what remains, a call that times out raises WorkspaceUnavailable, and the wait for a container another removal is taking sleeps no further than the deadline. F-3, F-7, F-8, F-9 as chosen. Tests: five in test_claim_leases.py, two in test_workspace_tools.py; 13 mutants of these repairs, all killed. NFR-55 amended and spec and plan re-approved by the owner after M56 was requeued.",
+      "status": "accepted",
+      "source": "M56 round 1 repairs, probes in the scratchpad, 2026-11-16",
+      "recorded_at": "2026-11-16T09:23:49.252Z"
     }
   ],
   "knowledge": [
@@ -4455,9 +4495,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb (owner)",
-            "reason": "M55 round 2 review F-B (Opus 5): NFR-55 names the milestone that makes each licensed test edit; M55 makes only its own",
-            "source_hash": "44298761a8d7bad2d5f7fe8d14876f75dd3170caf2f5cd122cd9c25f3550ab5f",
-            "observed_at": "2026-11-14T18:24:18.560Z"
+            "reason": "NFR-55 list amended for M56 r1 F-5 and F-6: the W2 interrupt test and the Docker standing-container kill test (DECISION-01b88fa4)",
+            "source_hash": "131ad5a2c6862aaf92289f7f318ba437be06252e6c8b2710d9da00d70815c2a0",
+            "observed_at": "2026-11-16T09:23:27.849Z"
           }
         }
       ],
@@ -4467,7 +4507,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-11-14T18:24:18.560Z"
+      "updated_at": "2026-11-16T09:23:27.849Z"
     },
     {
       "id": "M1-primitives",
@@ -8424,7 +8464,7 @@
     {
       "id": "M56-claim-leases",
       "outcome": "Claim-locks hold leases instead of pooled connections: one holder per key across processes, a dead holder lapses, a stale holder write is refused, closing C6 and FR-95",
-      "state": "active",
+      "state": "done",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -8441,29 +8481,49 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_claim_leases.py tests/test_claim_lock.py tests/test_claim_lock_followup.py tests/test_gate_carried.py tests/test_w2_window.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M56-claim-leases-unit.json",
+            "source_hash": "131ad5a2c6862aaf92289f7f318ba437be06252e6c8b2710d9da00d70815c2a0",
+            "hash": "426d64736712927e0bd2c61d3580b42f42a58364322f9723d5ce07781903ff69",
+            "observed_at": "2026-11-16T09:25:43.096Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M56-claim-leases-regression.json",
+            "source_hash": "131ad5a2c6862aaf92289f7f318ba437be06252e6c8b2710d9da00d70815c2a0",
+            "hash": "4972e2792bfc32a8dcdaca1d66dd59f4c5b7040476364721cfd61430993cd986",
+            "observed_at": "2026-11-16T10:17:30.699Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M56-claim-leases-docker.json",
+            "source_hash": "131ad5a2c6862aaf92289f7f318ba437be06252e6c8b2710d9da00d70815c2a0",
+            "hash": "fff368070167ced05d91609475a4a563196c4b8d07c53a3ee3ee98100b3ee411",
+            "observed_at": "2026-11-16T12:09:26.699Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "Round 1 approved with nothing blocking; its nine findings repaired in M56 under the owner's choices (DECISION-01b88fa4, DECISION-d53dc09a); final gates pass at the repaired hash; owner re-approves per DECISION-c697f36c",
+            "source_hash": "131ad5a2c6862aaf92289f7f318ba437be06252e6c8b2710d9da00d70815c2a0",
+            "observed_at": "2026-11-16T12:15:30.934Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -8472,12 +8532,12 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-13T07:21:20.763Z",
-      "updated_at": "2026-11-13T07:21:20.764Z"
+      "updated_at": "2026-11-16T12:15:31.343Z"
     },
     {
       "id": "M57-durable-resume",
       "outcome": "A top-level run paused on tool approval records its turn and is resumed by another process with the same spec and configuration: no finished call or hook repeated, unknown outcomes reported, spend continuous, its workspace reattached or replaced; aclose() detaches a paused run and spares its workspace",
-      "state": "queued",
+      "state": "active",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -10778,17 +10838,44 @@
       "human": "siva-rgb (owner)",
       "reason": "README row for example 46 added after the round 2 approval (DECISION-9efce7b3); all three gates pass at 8883f99c; review re-approved by the owner",
       "revision": null
+    },
+    {
+      "id": "e63bf1fc-6599-4c58-a64c-a6fb946ef835",
+      "at": "2026-11-16T06:22:00.542Z",
+      "action": "approve",
+      "task": "M56-claim-leases",
+      "human": "Opus 5 independent L4 reviewer (M56 round 1)",
+      "reason": "Approved on source hash a92338f9. Verified first-hand, not narrated: the 93 unit-gate tests pass in my hands; 34 mutants, one exact edit each, SHA-256 asserted changed before the run and restored byte for byte after, 33 killed by the test named for them. The one survivor is the weakref finalize that stops a standalone ClaimLock renewer, which no test covers although the code demonstrably works. Probed all nine attack items and every ledger row F1 to F3 and N1 to N4: renew claims skips a row a write holds FOR SHARE and renews the others in 0.000 s; 16 concurrent takers yield exactly one winner on a free key and on a lapsed key; zero pooled connections are held for a hold or between polls; the executor bound reaches the lease row end to end, 3.84 s left for a 4 s tool against a 30 s lease and 29.93 s for a tool with no timeout; a waiter that waited 3.05 s of a 6 s bound took a lease with 2.90 s left; a docker kill still raises WorkspaceUnavailable at 5.03 s when the container truly stands, and the scripted race returns clean in 0.33 s. Nine findings, none blocking, all listed in my report for repair in this milestone under the stopping rule. The first matters most: the take of a lapsed key computes expires at from the transaction start, so a take whose conditional UPDATE waits behind a FOR SHARE write is granted a lease short by the whole wait, measured 3.04 s already expired after an 8 s wait on a 5 s lease, on a pooled connection that carries no statement timeout; the renewer then never revives it because it only touches live rows, and another taker can take the same key at once, so two holders run one key. Fail safe for writes, which are refused ClaimLeaseLost, but it breaks the exclusion the lease exists for. Also: a take whose bound has already passed returns success with an expired lease; kill is not strictly inside the manager bound of 10 s, since one 12 s inspect or a 6 s rm plus the 5 s wait is cut off and recorded as TimeoutError rather than WorkspaceUnavailable; NFR-55 licenses neither the test workspace tools edit nor the W2 test edit by name, so closing those two needs a spec edit and re-approval; the EvidenceStore and LedgerStore protocols do not declare the new lease keyword; and the lease check guards the token of whoever holds, never the row being written. I judge the author reading of the docker race counts sound: nothing M56 adds touches the memory store kill path materially, and 3 of 30 against 0 of 40 gives a one sided Fisher exact p of 0.074. Left at baseline: claim leases 0 rows, every counted table unchanged, 0 docker objects of mine, 0 processes, every mutated file restored by SHA-256, pytest cache mtime untouched.",
+      "revision": null
+    },
+    {
+      "id": "7f78348e-b364-43f4-a121-9718620a45c1",
+      "at": "2026-11-16T08:56:40.161Z",
+      "action": "requeue",
+      "task": "M56-claim-leases",
+      "human": "siva-rgb (owner)",
+      "reason": "M56 r1 F-5 and F-6: NFR-55 is amended mid-milestone (DECISION-01b88fa4); requeued first so plan approve does not activate a second task",
+      "revision": null
+    },
+    {
+      "id": "94c279fd-afe8-42c6-b883-eaa87889a144",
+      "at": "2026-11-16T12:15:30.934Z",
+      "action": "approve",
+      "task": "M56-claim-leases",
+      "human": "siva-rgb (owner)",
+      "reason": "Round 1 approved with nothing blocking; its nine findings repaired in M56 under the owner's choices (DECISION-01b88fa4, DECISION-d53dc09a); final gates pass at the repaired hash; owner re-approves per DECISION-c697f36c",
+      "revision": null
     }
   ],
   "discovery": null,
   "checkpoint": {
-    "at": "2026-11-15T11:23:34.474Z",
+    "at": "2026-11-16T12:15:31.553Z",
     "revision": {
-      "commit": "a69522298cd27b6554b7cfe6d057b1aa3d02cf7b",
+      "commit": "aca66f55c9aedb85cdda61db0b704535582adeaf",
       "dirty": true,
-      "source_hash": "8883f99c179361a35e700387582f81dcfe1820af6eb0a89d649b98f17667eedd"
+      "source_hash": "131ad5a2c6862aaf92289f7f318ba437be06252e6c8b2710d9da00d70815c2a0"
     },
-    "active_task": "M56-claim-leases",
+    "active_task": "M57-durable-resume",
     "next_action": "Run the task pre-flight."
   },
   "legacy": null

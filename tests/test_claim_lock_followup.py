@@ -30,9 +30,10 @@ DSN = normalise_database_url(os.environ.get("DATABASE_URL"))
 
 
 def held_locks() -> int:
-    """Advisory locks in the claim-lock's space, held by anyone."""
+    """Claim leases held, by anyone: the claim-lock's hold from M56 (FR-195, NFR-55), an advisory
+    lock in its own space before."""
     with psycopg.connect(DSN) as conn:
-        return conn.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 4").fetchone()[0]
+        return conn.execute("SELECT count(*) FROM claim_leases").fetchone()[0]
 
 
 def in_use() -> int:
@@ -62,19 +63,19 @@ async def _cancel_repeatedly(task: asyncio.Task, times: int = 3, gap: float = 0.
 
 @pytest.mark.parametrize("window", ["acquiring", "undoing", "holding", "releasing"])
 async def test_c1_repeated_cancellation_leaves_no_lock_held_and_every_connection_returned(monkeypatch, window):
-    real_try, real_release = claimlock._try_lock, claimlock._release
+    real_try, real_release = claimlock._take, claimlock._release
 
-    def slow_try(pool, key):
-        got = real_try(pool, key)
-        time.sleep(0.2)  # the window between the lock being taken and the caller hearing so
+    def slow_try(*args):
+        got = real_try(*args)
+        time.sleep(0.2)  # the window between the lease being taken and the caller hearing so
         return got
 
-    def slow_release(pool, conn, key):
+    def slow_release(*args):
         time.sleep(0.2)
-        return real_release(pool, conn, key)
+        return real_release(*args)
 
     if window in ("acquiring", "undoing"):
-        monkeypatch.setattr(claimlock, "_try_lock", slow_try)
+        monkeypatch.setattr(claimlock, "_take", slow_try)
     if window in ("undoing", "releasing"):
         monkeypatch.setattr(claimlock, "_release", slow_release)
     before_locks, before_use = await asyncio.to_thread(held_locks), await asyncio.to_thread(in_use)
@@ -106,7 +107,7 @@ async def test_c1_repeated_cancellation_leaves_no_lock_held_and_every_connection
     if window != "undoing":
         await asyncio.sleep(0.4)  # any thread the call left behind has finished by now
     # When undoing, checked at once: a cancelled call returns only once its lock is released.
-    assert await asyncio.to_thread(held_locks) == before_locks, "an advisory lock was left held"
+    assert await asyncio.to_thread(held_locks) == before_locks, "a claim lease was left held"
     assert await asyncio.to_thread(in_use) == before_use, "a pooled connection was not returned"
     # And the key is free for the next call at once.
     assert await asyncio.wait_for(ClaimLock(DSN).run(key, lambda w: asyncio.sleep(0, result="free")), 2) == "free"

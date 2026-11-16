@@ -46,6 +46,9 @@ MAX_TRANSFER_BYTES = 16 * 2**20  # FR-143
 MAX_TRANSFER_MEMBERS = 10_000
 _CLI_SECONDS = 60.0  # any docker call that is not a command
 _MEASURE_SECONDS = 60.0
+# A kill, every docker call of it included, ends within this, inside the manager's own 10 s bound;
+# a container another removal is taking is polled at this pace meanwhile.
+_KILL_SECONDS, _GONE_POLL_SECONDS = 8.0, 0.1
 _READ = 64 * 1024
 # FR-156, P5-D17: every container's PID 1. It runs the argv and keeps its exit code, kills every
 # other process until none is left -- PID 1 is the one kill -1 never reaches -- then prints the
@@ -861,14 +864,31 @@ class DockerProvider:
         if command is None:
             return
         command.kill.set()
-        code, _, _ = await self._cli("rm", "-fv", command.name)
+        # One deadline for the whole kill, inside the manager's 10 s bound: every docker call below
+        # runs with only what remains of it (M56 r1 F-4, DECISION-01b88fa4).
+        deadline = time.monotonic() + _KILL_SECONDS
+
+        async def cli(*args: str) -> int:
+            try:  # a bound already spent times out at once
+                code, _, _ = await self._cli(*args, timeout=deadline - time.monotonic())
+            except asyncio.TimeoutError:
+                raise WorkspaceUnavailable(f"docker could not remove the command's container within "
+                                           f"{_KILL_SECONDS} s") from None
+            return code
+
         # By state, not by docker's message: a container already gone was killed (FR-148). One the
         # daemon cannot say is gone is not taken as gone (M40 round 1, DECISION-f3e99c07).
-        if code != 0:
-            if await self._alive(command.name):
-                raise WorkspaceUnavailable(f"docker could not remove the command's container (exit {code})")
-            code, _, _ = await self._cli("version", "--format", "{{.Server.Version}}")
-            if code != 0:
+        if await cli("rm", "-fv", command.name) != 0:
+            # The command's own wait, woken by the kill, removes the container too, so this removal
+            # can fail while that one is still under way: the container is waited for, by state,
+            # until it is gone, never past the deadline (M56 docker gate, DECISION-3c2fcaeb).
+            while await cli("inspect", "--format", "{{.Id}}", command.name) == 0:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise WorkspaceUnavailable(f"docker could not remove the command's container within "
+                                               f"{_KILL_SECONDS} s")
+                await asyncio.sleep(min(_GONE_POLL_SECONDS, left))
+            if await cli("version", "--format", "{{.Server.Version}}") != 0:
                 raise WorkspaceUnavailable("the docker daemon could not say whether the command's container is gone")
 
     # --- the measured bound (FR-144) -------------------------------------------------------------

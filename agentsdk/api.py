@@ -586,8 +586,14 @@ class Runner:
         # run's stream too, and a child inherits its parent's approval_timeout.
         self._live: dict[str, tuple[Any, RunControl, RunConfig]] = {}
         # FR-95 (M24): one claim-lock per Runner, across its runs, and across processes
-        # through the database when there is one.
-        self._claim_lock = ClaimLock(persistence.dsn if persistence is not None else None)
+        # through the database when there is one. FR-195 (M56): its leases are renewed by the
+        # Runner's one renewer (P6-D14), reached weakly so the lock keeps no Runner alive (NFR-39).
+        import weakref
+
+        me = weakref.ref(self)
+        self._claim_lock = ClaimLock(persistence.dsn if persistence is not None else None,
+                                     lease_seconds=self._lease_seconds,
+                                     renewer=(lambda: me()._lease_renewer()) if self._leased() else None)
 
     def _leased(self) -> bool:
         """FR-191: runs take leases when the Runner records them in Postgres."""
@@ -1093,7 +1099,11 @@ class Runner:
         handle = RunHandle(opened.scope.run_id, control, opened.meter, runner=self,
                            tenant_id=config.tenant_id, project_id=config.project_id)
         events = PublishingSink(opened.events, handle._publish, loop)
-        control.task = asyncio.ensure_future(self._drive(spec, task, config, opened, events, control))
+        # N2 (DECISION-66f9b517): the run's task holds no claim lease or bound of its starter's.
+        from .claimlock import unbound_context
+
+        control.task = loop.create_task(self._drive(spec, task, config, opened, events, control),
+                                        context=unbound_context())
         control.task.add_done_callback(handle._finished)
         return handle
 

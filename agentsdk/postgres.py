@@ -172,6 +172,21 @@ def _checkout(dsn: str) -> contextlib.AbstractContextManager[Any]:
         logging.getLogger(__name__).warning(message)
     return connection
 
+
+def _check_claim_lease(conn: Any, lease: tuple[str, str] | None) -> None:
+    """FR-195: inside a write's transaction, that its holder still holds the key's lease unlapsed.
+    FOR SHARE, so a taker of the key waits for the write in progress; ClaimLeaseLost otherwise,
+    and the transaction keeps nothing. No lease, no check."""
+    if lease is None:
+        return
+    key, holder = lease
+    if conn.execute("SELECT 1 FROM claim_leases WHERE lock_key = %s AND holder = %s AND expires_at > now()"
+                    " FOR SHARE", (key, holder)).fetchone() is None:
+        from .errors import ClaimLeaseLost
+
+        raise ClaimLeaseLost(key)
+
+
 def close_pools() -> None:
     """Close every pool. For process shutdown and for tests that count
     connections; not needed during normal operation."""
@@ -962,6 +977,25 @@ class PostgresRunStore:
                 (lease_seconds, [run_id for run_id, _ in held], [owner for _, owner in held])).fetchall()
         return {str(r[0]) for r in rows}
 
+    def renew_claims(self, held: list[tuple[str, str, Any]], lease_seconds: float, *, conn: Any = None) -> set[str]:
+        """FR-195 (M56): renews, in one statement, each held (key, holder, bound) claim lease its
+        holder still holds unlapsed, to a lease from now or its bound if nearer (a NULL bound is
+        none); returns the keys renewed. One lapsed or taken is not touched: it stays lost."""
+        if not held:
+            return set()
+        with contextlib.nullcontext(conn) if conn is not None else _checkout(self._dsn) as conn:
+            rows = conn.execute(
+                "UPDATE claim_leases l SET expires_at = LEAST(now() + make_interval(secs => %s::float8), h.bound)"
+                " FROM unnest(%s::text[], %s::uuid[], %s::timestamptz[]) AS h(lock_key, holder, bound)"
+                " WHERE l.lock_key = h.lock_key AND l.holder = h.holder AND l.expires_at > now()"
+                # A row a write under its key holds FOR SHARE is skipped this tick, never waited
+                # on, so one slow write delays no other lease (F1, DECISION-66f9b517).
+                " AND l.lock_key IN (SELECT lock_key FROM claim_leases WHERE lock_key = ANY(%s::text[])"
+                " FOR UPDATE SKIP LOCKED) RETURNING l.lock_key",
+                (lease_seconds, [k for k, _, _ in held], [h for _, h, _ in held], [b for _, _, b in held],
+                 [k for k, _, _ in held])).fetchall()
+        return {r[0] for r in rows}
+
     def owners(self, run_ids: list[str], *, conn: Any = None) -> dict[str, str | None]:
         """Each run's owner now, for naming who took a run over (FR-191); on the renewer's `conn`."""
         with contextlib.nullcontext(conn) if conn is not None else _checkout(self._dsn) as conn:
@@ -1602,14 +1636,18 @@ class PostgresEvidenceStore:
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn
 
-    def record(self, version: Any, *, ledger_run_id: str, request_variant: str | None = None) -> None:
+    def record(self, version: Any, *, ledger_run_id: str, request_variant: str | None = None,
+               lease: tuple[str, str] | None = None) -> None:
+        """`lease`, the claim-lock's (key, holder) when the write is made under a key (FR-195):
+        checked in the write's own transaction, which a stale holder's fails ClaimLeaseLost."""
         from .evidence import EvidenceSourceVersion, _uuid
 
         if not isinstance(version, EvidenceSourceVersion):
             raise ValueError(f"version must be an EvidenceSourceVersion, got {type(version).__name__}")
         ledger = _uuid("ledger_run_id", ledger_run_id)
         v = version
-        with _checkout(self._dsn) as conn:
+        with _checkout(self._dsn) as conn, conn.transaction():
+            _check_claim_lease(conn, lease)
             conn.execute(
                 f"INSERT INTO source_versions ({_VERSION_COLUMNS}, ledger_run_id, request_variant)"
                 " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
@@ -1750,13 +1788,15 @@ class PostgresLedgerStore:
         )
 
     def record(self, *, tenant_id: str, project_id: str, ledger_run_id: str, statement: str,
-               contribution: Any) -> tuple[Any, Any, bool]:
+               contribution: Any, lease: tuple[str, str] | None = None) -> tuple[Any, Any, bool]:
+        """`lease` as PostgresEvidenceStore.record's (FR-195)."""
         from .ledger import MAX_STATEMENT, EvidenceClaim, _text, _uuid, claim_key
 
         key = claim_key(_text("statement", statement, limit=MAX_STATEMENT))
         ledger = _uuid("ledger_run_id", ledger_run_id)
         with _checkout(self._dsn) as conn:
             with conn.transaction():
+                _check_claim_lease(conn, lease)
                 contribution = self._checked(conn, tenant_id, project_id, contribution)
                 self._lock(conn, tenant_id, project_id, ledger, key)
                 claim = self._active(conn, tenant_id, project_id, ledger, key)

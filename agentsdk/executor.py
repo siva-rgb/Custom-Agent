@@ -609,9 +609,13 @@ class ToolExecutor:
 
         # Sync tools run inline. Phase 5's sandbox is what moves genuinely
         # blocking work off the loop; a thread pool here would only hide it.
-        if tool.spec.timeout_seconds is None:
-            return await _run()
-        return await asyncio.wait_for(_run(), timeout=tool.spec.timeout_seconds)
+        # FR-195: the call's bound, which no claim lease taken inside it is renewed past.
+        from .claimlock import within
+
+        with within(tool.spec.timeout_seconds):
+            if tool.spec.timeout_seconds is None:
+                return await _run()
+            return await asyncio.wait_for(_run(), timeout=tool.spec.timeout_seconds)
 
     async def _failed(
         self,

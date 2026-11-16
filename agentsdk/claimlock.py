@@ -1,13 +1,17 @@
 """Claim-lock: one holder per key, across the tasks of a process and the processes
-sharing a database (FR-95, ADR-08, P3-D10, M24).
+sharing a database (FR-95, ADR-08, P3-D10, M24; on leases from M56, FR-195).
 
 A key is a resource or a claim within one reach -- a tenant and project, and for SESSION
 a top-level run -- so no wait, and no result handed to a waiter, crosses a tenant
 (NFR-25). Within a process an asyncio lock per key admits one task at a time. With a
-database, the admitted task then takes a session-level advisory lock in a lock space of
-its own, polling `pg_try_advisory_lock` so that a waiter never blocks a worker thread,
-never holds a connection and stays cancellable; the holder keeps that connection for its
-operation, and losing it releases the lock.
+database, the admitted task then takes the key's lease: a `claim_leases` row under a holder
+token fresh for the acquisition, taken when the key is free or its lease has lapsed. A waiter
+polls, holding no connection between polls and staying cancellable. The holder holds no
+pooled connection either (C6): its Runner's renewer extends the lease while its operation
+runs, never past the operation's own bound (`within`), and the row is deleted when the
+operation ends. A dead holder's lease lapses. The writes made under a key check its lease in
+their own transaction (`held`), so a holder whose lease lapsed or was taken writes nothing
+and fails `ClaimLeaseLost`, one of the key's attempts.
 
 Waiters run their own operation after the holder, which then finds the holder's result:
 a cached version, or the claim to contribute to. When a holder fails, the next waiter
@@ -20,19 +24,63 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import random
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+import uuid
+import weakref
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from datetime import timedelta
 from typing import Any, TypeVar
 
-__all__ = ["ClaimLock", "KeyFailed", "lock_key"]
+__all__ = ["ClaimLock", "KeyFailed", "deadline", "held", "lock_key", "within"]
 
 T = TypeVar("T")
 
 BASE_DELAY = 0.2
 ATTEMPTS = 3
-_LOCK_SPACE = 4  # postgres.py uses 1 to 3 for transaction-scoped locks
+
+# FR-195: the lease this task holds, as (key, holder), for the writes made under its key; and
+# the bound of the operation it runs in, a time.monotonic() deadline set by the executor from
+# the calling tool's timeout (DECISION-031b830c).
+_HELD: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar("agentsdk_claim_lease", default=None)
+_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar("agentsdk_claim_deadline", default=None)
+
+
+def held() -> tuple[str, str] | None:
+    """The (key, holder token) of the claim lease this operation runs under, or None."""
+    return _HELD.get()
+
+
+def deadline() -> float | None:
+    """The time.monotonic() bound of the operation this runs in, or None if it has none."""
+    return _DEADLINE.get()
+
+
+def unbound_context() -> contextvars.Context:
+    """A copy of the current context holding no claim lease and no bound: what a run's own task
+    starts in, so a run started inside an operation or a timed tool inherits neither (N2,
+    DECISION-66f9b517)."""
+    context = contextvars.copy_context()
+    context.run(_HELD.set, None)
+    context.run(_DEADLINE.set, None)
+    return context
+
+
+@contextlib.contextmanager
+def within(seconds: float | None) -> Iterator[None]:
+    """Runs the block under a bound `seconds` from now, or the enclosing bound if that is nearer.
+    None adds none: a tool with no timeout keeps the bound of whatever it runs inside."""
+    if seconds is None:
+        yield
+        return
+    bound, current = time.monotonic() + seconds, _DEADLINE.get()
+    token = _DEADLINE.set(bound if current is None else min(current, bound))
+    try:
+        yield
+    finally:
+        _DEADLINE.reset(token)
 
 
 class KeyFailed(RuntimeError):
@@ -87,11 +135,19 @@ class ClaimLock:
         self,
         dsn: str | None = None,
         *,
+        lease_seconds: float = 30,
+        renewer: Callable[[], Any] | None = None,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         random_fraction: Callable[[], float] = random.random,
         poll_seconds: float = 0.02,
     ) -> None:
+        from .leases import checked_lease_seconds
+
         self._dsn, self._sleep, self._random, self._poll = dsn, sleep, random_fraction, poll_seconds
+        self._lease = checked_lease_seconds(lease_seconds)
+        # FR-195: the Runner's renewer, which renews its claim leases with its runs' (P6-D14);
+        # a ClaimLock used without a Runner makes one of its own (DECISION-031b830c).
+        self._renewer = renewer
         self._keys: dict[str, _Key] = {}
         # How many calls have waited on another holder: what a contention run reports.
         self.waits = 0
@@ -108,16 +164,20 @@ class ClaimLock:
                 if entry.failed is not None:
                     cause = entry.failed.__cause__
                     raise KeyFailed(key, cause) from cause
-                async with self._database(key) as polled:
+                async with self._database(key) as (polled, holder):
                     waited = time.monotonic() - started if queued or polled else None
                     self.waits += waited is not None
-                    if entry.holder_failed:
-                        return await self._retry(key, entry, op, waited)
+                    token = _HELD.set(None if holder is None else (key, holder))
                     try:
-                        return await op(waited)
-                    except BaseException as exc:
-                        entry.failed_once(key, exc)
-                        raise
+                        if entry.holder_failed:
+                            return await self._retry(key, entry, op, waited)
+                        try:
+                            return await op(waited)
+                        except BaseException as exc:
+                            entry.failed_once(key, exc)
+                            raise
+                    finally:
+                        _HELD.reset(token)
         finally:
             entry.users -= 1
             if entry.users == 0 and self._keys.get(key) is entry:
@@ -153,26 +213,41 @@ class ClaimLock:
         entry.failed = KeyFailed(key, last)
         raise KeyFailed(key, last) from last
 
-    @contextlib.asynccontextmanager
-    async def _database(self, key: str) -> AsyncIterator[bool]:
-        """The key's advisory lock across processes; yields whether it had to wait."""
-        if self._dsn is None:
-            yield False
-            return
-        from . import postgres
+    def _lease_renewer(self) -> Any:
+        if self._renewer is None:
+            from .leases import LeaseRenewer
+            from .postgres import PostgresRunStore
 
-        pool = postgres._pool(self._dsn)
-        polled = False
+            own = LeaseRenewer(PostgresRunStore(self._dsn), self._lease)
+            weakref.finalize(self, own.stop)
+            self._renewer = lambda: own
+        return self._renewer()
+
+    @contextlib.asynccontextmanager
+    async def _database(self, key: str) -> AsyncIterator[tuple[bool, str | None]]:
+        """The key's lease across processes (FR-195); yields whether it had to wait, and the
+        holder token, None without a database."""
+        if self._dsn is None:
+            yield False, None
+            return
+        dsn, polled, bound = self._dsn, False, deadline()
         while True:
-            conn = await _completed(asyncio.to_thread(_try_lock, pool, key), lambda c: _release(pool, c, key))
-            if conn is not None:
+            taken = await _completed(asyncio.to_thread(_take, dsn, key, self._lease, bound),
+                                     lambda t: _release(dsn, key, t[0]))
+            if taken is not None:
                 break
             polled = True
             await self._sleep(self._poll)
-        try:
-            yield polled
+        holder, until = taken
+        renewer = None
+        try:  # a failure from here on still releases the row (N1, DECISION-66f9b517)
+            renewer = self._lease_renewer()
+            renewer.hold_claim(key, holder, until)
+            yield polled, holder
         finally:
-            await _completed(asyncio.to_thread(_release, pool, conn, key), None)
+            if renewer is not None:
+                renewer.release_claim(key, holder)
+            await _completed(asyncio.to_thread(_release, dsn, key, holder), None)
 
 
 async def _finished(future: asyncio.Future) -> BaseException | None:
@@ -226,24 +301,61 @@ async def _completed(work: Awaitable[Any], undo: Callable[[Any], Any] | None) ->
     raise interrupted
 
 
-def _try_lock(pool: Any, key: str) -> Any:
-    """A pooled connection holding the key's lock, or None with the connection returned."""
-    conn = pool.getconn()
-    try:
-        got = conn.execute("SELECT pg_try_advisory_lock(hashtext(%s), %s)", (key, _LOCK_SPACE)).fetchone()[0]
-        conn.commit()
-    except BaseException:
-        pool.putconn(conn)
-        raise
-    if got:
-        return conn
-    pool.putconn(conn)
-    return None
+def _take(dsn: str, key: str, lease_seconds: float, bound: float | None) -> tuple[str, Any] | None:
+    """The key's lease under a fresh holder token, if the key is free or its lease lapsed: (the
+    token, the operation's bound as a database time, or None). None if another holds it.
+
+    `bound` is the operation's time.monotonic() deadline; the time left is read once the
+    connection is in hand, so queueing for a thread or a connection never extends it (F2). The
+    first expiry is a lease from now, or the bound if nearer. A free key is taken by an insert
+    that locks no existing row, a lapsed one by an update whose condition fails, without
+    waiting, on a live lease, so a poll never waits on a write in progress; only a taker of a
+    lapsed key does (F3, DECISION-66f9b517). The connection is returned at once.
+
+    Every time here is clock_timestamp(), never now(), which is the transaction's start: a take
+    that waited is still given its whole lease, and the bound, fixed as a database time at
+    checkout, is never stretched by the wait. A bound already passed takes nothing (M56 r1 F-1,
+    F-2, DECISION-01b88fa4)."""
+    from .postgres import _checkout
+
+    holder = str(uuid.uuid4())
+    with _checkout(dsn) as conn:
+        remaining = None if bound is None else bound - time.monotonic()
+        [at] = conn.execute("SELECT clock_timestamp()").fetchone()
+        until = None if remaining is None else at + timedelta(seconds=remaining)
+        # LEAST ignores a NULL bound; a take is made only while the bound is still ahead.
+        args = {"key": key, "holder": holder, "lease": lease_seconds, "until": until}
+        row = conn.execute(
+            "INSERT INTO claim_leases (lock_key, holder, expires_at)"
+            " SELECT %(key)s, %(holder)s,"
+            " LEAST(clock_timestamp() + make_interval(secs => %(lease)s::float8), %(until)s::timestamptz)"
+            " WHERE %(until)s::timestamptz IS NULL OR %(until)s::timestamptz > clock_timestamp()"
+            " ON CONFLICT (lock_key) DO NOTHING RETURNING 1", args).fetchone()
+        if row is None:
+            row = conn.execute(
+                "UPDATE claim_leases SET holder = %(holder)s, expires_at = clock_timestamp()"
+                " WHERE lock_key = %(key)s AND expires_at < now() RETURNING 1", args).fetchone()
+            if row is not None:
+                # Postgres computes an update's values before it waits for a row a write holds FOR
+                # SHARE, and keeps them after: the lease is stamped now that the row is ours, a
+                # statement that cannot wait. A bound passed meanwhile frees the key instead.
+                row = conn.execute(
+                    "UPDATE claim_leases"
+                    " SET expires_at = LEAST(clock_timestamp() + make_interval(secs => %(lease)s::float8),"
+                    " %(until)s::timestamptz)"
+                    " WHERE lock_key = %(key)s AND holder = %(holder)s"
+                    " AND (%(until)s::timestamptz IS NULL OR %(until)s::timestamptz > clock_timestamp())"
+                    " RETURNING 1", args).fetchone()
+                if row is None:
+                    conn.execute("DELETE FROM claim_leases WHERE lock_key = %(key)s AND holder = %(holder)s", args)
+    if row is None:
+        return None
+    return holder, until
 
 
-def _release(pool: Any, conn: Any, key: str) -> None:
-    try:
-        conn.execute("SELECT pg_advisory_unlock(hashtext(%s), %s)", (key, _LOCK_SPACE))
-        conn.commit()
-    finally:
-        pool.putconn(conn)
+def _release(dsn: str, key: str, holder: str) -> None:
+    """Deletes the key's lease if this holder still holds it."""
+    from .postgres import _checkout
+
+    with _checkout(dsn) as conn:
+        conn.execute("DELETE FROM claim_leases WHERE lock_key = %s AND holder = %s", (key, holder))

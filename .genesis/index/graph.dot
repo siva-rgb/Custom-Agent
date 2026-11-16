@@ -136,6 +136,7 @@ digraph genesis {
   "file:tests/test_calibration.py" [label="tests/test_calibration.py",class="file"];
   "file:tests/test_carried_caveats.py" [label="tests/test_carried_caveats.py",class="file"];
   "file:tests/test_carried_items.py" [label="tests/test_carried_items.py",class="file"];
+  "file:tests/test_claim_leases.py" [label="tests/test_claim_leases.py",class="file"];
   "file:tests/test_claim_lock_followup.py" [label="tests/test_claim_lock_followup.py",class="file"];
   "file:tests/test_claim_lock.py" [label="tests/test_claim_lock.py",class="file"];
   "file:tests/test_compaction_record.py" [label="tests/test_compaction_record.py",class="file"];

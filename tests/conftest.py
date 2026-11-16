@@ -66,6 +66,9 @@ _TRACKED = (
     ("workspace_connections", "connection_id"),
     # M46 (FR-168): snapshots. Their rows carry a tenancy, not a run.
     ("workspace_snapshots", "snapshot_id"),
+    # M56 (FR-195, NFR-55): claim leases. A released lease is deleted; a dead holder's stays
+    # until its key is taken again, so a test that kills holders deletes its rows by key.
+    ("claim_leases", "lock_key"),
 )
 _RUN_TABLES = tuple(table for table, _ in _TRACKED)
 

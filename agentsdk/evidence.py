@@ -182,7 +182,10 @@ class EvidenceStore(Protocol):
     loop go through a worker thread (FR-20, FR-81). Nothing updates or deletes."""
 
     def record(self, version: EvidenceSourceVersion, *, ledger_run_id: str,
-               request_variant: str | None = None) -> None: ...
+               request_variant: str | None = None, lease: tuple[str, str] | None = None) -> None:
+        """`lease` (FR-195): the claim-lock key and holder token the write is made under, checked in
+        its own transaction; a store with no leases ignores it. The SDK passes it only when set."""
+        ...
 
     def get(self, tenant_id: str, project_id: str, source_version_id: str) -> EvidenceSourceVersion: ...
 
@@ -377,8 +380,11 @@ class ResourceCache:
             provenance=provenance, tenant_id=self.tenant_id, project_id=self.project_id, source_run=self.run_id,
         )
         try:
+            from .claimlock import held
+
+            lease = held()  # FR-195: the write checks the key's lease in its own transaction
             await self._call(self._store().record, version, ledger_run_id=self.ledger_run_id,
-                             request_variant=key.request_variant)
+                             request_variant=key.request_variant, **({} if lease is None else {"lease": lease}))
         except BaseException:
             # M22 review caveat 4: a version that cannot be recorded leaves no artifact.
             try:

@@ -1,0 +1,22 @@
+{
+  "task": "M56-claim-leases",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_claim_leases.py tests/test_claim_lock.py tests/test_claim_lock_followup.py tests/test_gate_carried.py tests/test_w2_window.py -q -p no:cacheprovider",
+  "started_at": "2026-11-16T09:24:06.321Z",
+  "observed_at": "2026-11-16T09:25:43.096Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "........................................................................ [ 73%]\r\n..........................                                               [100%]\r\n98 passed in 95.16s (0:01:35)\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "aca66f55c9aedb85cdda61db0b704535582adeaf",
+    "dirty": true
+  },
+  "source_hash": "131ad5a2c6862aaf92289f7f318ba437be06252e6c8b2710d9da00d70815c2a0",
+  "environment": {
+    "node": "v20.10.0",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "426d64736712927e0bd2c61d3580b42f42a58364322f9723d5ce07781903ff69"
+}

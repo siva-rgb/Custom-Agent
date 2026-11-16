@@ -46,6 +46,9 @@ class LeaseRenewer:
         self._runs, self._lease = runs, lease_seconds
         self._lock = threading.Lock()
         self._held: dict[str, tuple[str, Callable[[], Any]]] = {}
+        # FR-195 (M56): the claim leases this Runner's operations hold, key -> (holder, bound),
+        # renewed with its runs' leases, never past the bound (DECISION-031b830c).
+        self._claims: dict[str, tuple[str, Any]] = {}
         self._stop = threading.Event()
         self._wake = threading.Event()  # a tick now: close(), stop(), or the last run released
         self._closing = False
@@ -58,15 +61,34 @@ class LeaseRenewer:
             if self._stop.is_set():
                 return
             self._held[run_id] = (owner, weakref.WeakMethod(lost))
-            if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._loop, name="agentsdk-lease-renewer", daemon=True)
-                self._thread.start()
+            self._started()
+
+    def hold_claim(self, key: str, holder: str, bound: Any) -> None:
+        """Renews the claim lease (key, holder) until it is released, never past `bound`, a
+        database time, or None for an operation with no bound (FR-195)."""
+        with self._lock:
+            if self._stop.is_set():
+                return
+            self._claims[key] = (holder, bound)
+            self._started()
+
+    def _started(self) -> None:
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._loop, name="agentsdk-lease-renewer", daemon=True)
+            self._thread.start()
 
     def release(self, run_id: str) -> None:
         with self._lock:
             self._held.pop(run_id, None)
-            if not self._held:
+            if not self._held and not self._claims:
                 self._wake.set()  # idle: its connection is closed now (M55 r2 NB4)
+
+    def release_claim(self, key: str, holder: str) -> None:
+        with self._lock:
+            if self._claims.get(key, (None,))[0] == holder:
+                del self._claims[key]
+            if not self._held and not self._claims:
+                self._wake.set()
 
     def close(self) -> None:
         """Runner.aclose(): no lease is dropped while its run lives; the thread ends once it holds
@@ -80,6 +102,7 @@ class LeaseRenewer:
         self._stop.set()
         with self._lock:
             self._held.clear()
+            self._claims.clear()
         self._wake.set()
 
     def _loop(self) -> None:
@@ -92,26 +115,38 @@ class LeaseRenewer:
                 if self._stop.is_set():
                     return
                 with self._lock:
-                    if not self._held and self._closing:
+                    if not self._held and not self._claims and self._closing:
                         self._thread = None
                         return
                     # A run whose control is gone is driven by nothing: no longer renewed (NFR-39).
                     for run_id in [r for r, (_, lost) in self._held.items() if lost() is None]:
                         self._held.pop(run_id)
-                    held = dict(self._held)
-                if not held:
+                    held, claims = dict(self._held), dict(self._claims)
+                if not held and not claims:
                     conn = _closed(conn)  # an idle renewer holds no connection (M55 r2 NB4)
                     continue
-                try:
-                    if conn is None:
-                        conn = self._runs.lease_connection(self._lease)
-                    renewed = self._runs.renew([(run_id, owner) for run_id, (owner, _) in held.items()],
-                                               self._lease, conn=conn)
-                    missing = [run_id for run_id in held if run_id not in renewed]
-                    owners = self._runs.owners(missing, conn=conn) if missing else {}
-                except Exception:  # noqa: BLE001 - reconnected and retried at the next tick
-                    conn = _closed(conn)
-                    continue
+                # Runs first, and each kind in its own try: claim leases never cost a run its
+                # renewal (F1, DECISION-66f9b517). A failure reconnects and retries at the next tick.
+                missing: list[str] = []
+                owners: dict[str, Any] = {}
+                if held:
+                    try:
+                        if conn is None:
+                            conn = self._runs.lease_connection(self._lease)
+                        renewed = self._runs.renew([(run_id, owner) for run_id, (owner, _) in held.items()],
+                                                   self._lease, conn=conn)
+                        missing = [run_id for run_id in held if run_id not in renewed]
+                        owners = self._runs.owners(missing, conn=conn) if missing else {}
+                    except Exception:  # noqa: BLE001
+                        conn, missing = _closed(conn), []
+                if claims:  # one lapsed or taken is not renewed: it stays lost, and its writes fail
+                    try:
+                        if conn is None:
+                            conn = self._runs.lease_connection(self._lease)
+                        self._runs.renew_claims(
+                            [(key, holder, bound) for key, (holder, bound) in claims.items()], self._lease, conn=conn)
+                    except Exception:  # noqa: BLE001
+                        conn = _closed(conn)
                 for run_id in missing:
                     with self._lock:
                         entry = self._held.get(run_id)

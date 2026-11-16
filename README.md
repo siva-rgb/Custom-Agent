@@ -223,7 +223,9 @@ persisted so you can reconstruct exactly what happened afterwards.
   processes sharing the database; the others wait, then take the holder's
   version or add to the holder's claim, and their events say how long they
   waited. A holder that fails is retried by one waiter, with backoff, at most
-  three times, and no wait or result ever crosses a tenant.
+  three times, and no wait or result ever crosses a tenant. Since M56 a holder
+  holds a lease that lapses if its process dies and is never renewed past its
+  tool's timeout; a holder whose lease lapsed writes nothing (`ClaimLeaseLost`).
 - **Runs a response's tool calls in parallel when the tools say it is safe.** A
   tool that declares `concurrency_safe=True` (the built-in read-only tools do)
   runs beside the other safe calls of the same response, under
@@ -355,10 +357,12 @@ Stated plainly, because an SDK that overstates itself costs you a week:
 | The execution manifest's `tools_sent` records the tools a run's agent is sent, written at run start with the rest of its configuration, so a run that ends before its first request records a set it never sent | Declared (M21) |
 | A fetch tool widened to a broader cache scope keeps serving the run's own version recorded at the narrower one until that version expires | Declared (M23) |
 | A claim's labels count the run's tool results already in its history when `record_claim` is called; results of other calls in the same parallel batch are not yet there and do not count | Declared (M23) |
-| A holder that fails is retried by one waiter in its own process; waiters in other processes on the same database each take their turn and retry for themselves. A hung holder keeps its key until its tool times out; leases with expiry are Phase 6's | Declared (M24) |
+| A holder that fails is retried by one waiter in its own process; waiters in other processes on the same database each take their turn and retry for themselves. A hung holder keeps its key until its tool times out, and since M56's leases no longer: its lease is never renewed past that timeout, and a dead holder's lapses within the Runner's `lease_seconds` | Declared (M24); M56's leases |
 | After a failure a key has three attempts in all while any call is on it; a success in between does not restore them, so the key is fresh again only once no call is left on it | Declared (M25) |
-| A claim-lock call cancelled while a worker thread takes or releases its database lock waits for that thread however long it runs, as every store call does; a thread that never returns keeps the call | Declared (M25) |
-| A claim-lock holder keeps its pooled connection while its own operation uses the same pool, so 32 concurrent holders can exhaust it | Declared (M25); Phase 6's leases |
+| A claim-lock call cancelled while a worker thread takes or releases its lease waits for that thread however long it runs, as every store call does; a thread that never returns keeps the call | Declared (M25) |
+| A claim-lock holder keeps its pooled connection while its own operation uses the same pool, so 32 concurrent holders can exhaust it | Declared (M25); settled by M56's leases, which hold no pooled connection |
+| Since M56 a claim-lock holds a `claim_leases` row, not an advisory lock, so processes on either side of M56 sharing one database do not exclude each other: run them all on the same side. A lease row whose holder's process died stays until its key is taken again | Declared (M56) |
+| A write under a claim-lock key checks its lease in its own transaction and is refused once the lease lapsed; a lease can lapse while a write that already checked it is in progress, and that write still commits, while a taker of the key waits for it. A fetch whose version write is refused deletes the artifact it stored first; a crash between the two writes leaves that artifact | Declared (M56) |
 | A fetch that waited on another's fetch and then raised (refused, timed out, failed) records no wait; one answered with any status records it | Declared (M25) |
 | Since M25 the ledger store's transaction locks and the manifest's `agent_spec_hash` (now `v2:` and a hex digest) are encoded so no two names collide; processes writing one database must all run on the same side of M25, and a hash written before it is never compared with one written after | Declared (M25) |
 | A source version's content is the fetch tool's whole result, status line included, so a served page reads exactly as it did when fetched; a copy made into another tenant or project keeps the original's final URL and media type with its hash and retrieval time | Declared (M22) |

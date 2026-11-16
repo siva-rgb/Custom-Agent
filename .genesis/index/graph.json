@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "project": "agent-sdk",
-  "revision": "a69522298cd27b6554b7cfe6d057b1aa3d02cf7b",
-  "sourceHash": "07f4f311bbfc2a764bfecdee4c6929ed10d64688aa621763213378eaa1eeb8e7",
+  "revision": "aca66f55c9aedb85cdda61db0b704535582adeaf",
+  "sourceHash": "b709c5cb3751fb0524afb400637e849c4d4cb9d9739369f095c20e4e73a048c3",
   "provenance": {
     "tool": "genesis-graphizer",
     "method": "static-analysis",
@@ -20,7 +20,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/__init__.py"
       },
-      "contentHash": "d3fabb026905485bc4b13c165273fb5c09ec5020933c6c8b1f2334e2017a6963"
+      "contentHash": "47cb93d693983493d8126d6aa2834429404fecf137f9dc480445d86f7cecd8ec"
     },
     {
       "id": "file:agentsdk/api.py",
@@ -33,7 +33,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/api.py"
       },
-      "contentHash": "fcec36ec964d4dce77f5883fba79653b62fa56137614eed553ec70e4a46a38e3"
+      "contentHash": "a82deab6ef8fd5a359224f83aafff369a9bc41bb567651b6322d179d194fbfff"
     },
     {
       "id": "file:agentsdk/artifacts.py",
@@ -111,7 +111,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/claimlock.py"
       },
-      "contentHash": "596a488273743428db1e49f538b6fcf56c1be473a4c1271502877485401fc22b"
+      "contentHash": "4fdeb07adebde114e4bf4973135d28b1b7664d844df142a9cf397283a7fbd865"
     },
     {
       "id": "file:agentsdk/compaction.py",
@@ -189,7 +189,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/errors.py"
       },
-      "contentHash": "774d13febf43d9041f4b4bd1bd7888595441d12744af7c1beff024ad34f135c5"
+      "contentHash": "65181f1a366cdda94807649fbd5bc7ca0eebc0700c85d3fd132f7f656694b377"
     },
     {
       "id": "file:agentsdk/events.py",
@@ -215,7 +215,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/evidence.py"
       },
-      "contentHash": "ae4bc519c4d4b929a905ecdd31e8c975314abc68fd3ec8b15d35ade0dd6e5790"
+      "contentHash": "bf350c5c2e86062d93448bcaffa44510c1ab26b144980f95aa333a3f4921500a"
     },
     {
       "id": "file:agentsdk/executor.py",
@@ -228,7 +228,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/executor.py"
       },
-      "contentHash": "1f6d943933cb91ddd017a050cd6258e225713acf2eb5a174becad972c5ddd28d"
+      "contentHash": "d800ea273e2929dd761d169d47f04714199524e688f208a389bd3b6db9907f16"
     },
     {
       "id": "file:agentsdk/gate.py",
@@ -306,7 +306,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/leases.py"
       },
-      "contentHash": "0ae535b1bdf7c92f7ff35a08eaabde6a5c6f6d02a9da4159f7945335358b41b9"
+      "contentHash": "5690fce78e08cab2f0bb825b71af47b661ae690c52d0f5882bf211803d9ace5a"
     },
     {
       "id": "file:agentsdk/ledger.py",
@@ -319,7 +319,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/ledger.py"
       },
-      "contentHash": "6a68c23f64e7629fbbc10cde2d332696bef6942d61f2b0a53b968c6f04b07187"
+      "contentHash": "38317334ed5aae762c6d843c87e3e24630d5f9d0677a905c7287187691011493"
     },
     {
       "id": "file:agentsdk/loop.py",
@@ -462,7 +462,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/postgres.py"
       },
-      "contentHash": "90dc28a7822c15c7c16a2c3a7251b095faca4d17c7fbcb95b72ed49f99e0ea80"
+      "contentHash": "4ccfb7ad7ce700c20126b1156f633a66c06c29f425585cdfb9539d2427ec1769"
     },
     {
       "id": "file:agentsdk/presets.py",
@@ -670,7 +670,7 @@
         "extractor": "filesystem",
         "source": "agentsdk/workspace/docker.py"
       },
-      "contentHash": "a929cd9126e880572770f9fdd55ffa299f47acba8499b6b7f4aa81a3b9dcaf9c"
+      "contentHash": "1002d76640e147631cf0efb7f40c317f96211a4052d40f4724ce951dceaf5c93"
     },
     {
       "id": "file:agentsdk/workspace/egress.py",
@@ -1567,7 +1567,7 @@
         "extractor": "filesystem",
         "source": "tests/conftest.py"
       },
-      "contentHash": "8fe626771f0e800f79afcf6690f0d1168f54511a63bee47f88d1caa9a6785f96"
+      "contentHash": "46cf630c5bf356924a8a709875f483a59e31110066e3232edaf7d11cd6b482a1"
     },
     {
       "id": "file:tests/fixtures/mcp_http_servers.py",
@@ -1765,6 +1765,19 @@
       "contentHash": "c31cb638646d5abdc61e8e29afb6351c53b8cc2dfdc6d2f7e4bcb4af6a1ef520"
     },
     {
+      "id": "file:tests/test_claim_leases.py",
+      "type": "file",
+      "label": "tests/test_claim_leases.py",
+      "path": "tests/test_claim_leases.py",
+      "language": "python",
+      "confidence": 1,
+      "provenance": {
+        "extractor": "filesystem",
+        "source": "tests/test_claim_leases.py"
+      },
+      "contentHash": "45290a10a0c19a12e0e8e2c4ec96882c5e75d12667936d1cac72dd84c730da31"
+    },
+    {
       "id": "file:tests/test_claim_lock_followup.py",
       "type": "file",
       "label": "tests/test_claim_lock_followup.py",
@@ -1775,7 +1788,7 @@
         "extractor": "filesystem",
         "source": "tests/test_claim_lock_followup.py"
       },
-      "contentHash": "a86dfefaca4ff0ea117fe237e31db68b7d7047495e2e23ef19c78d52ec79618e"
+      "contentHash": "61f6ef8629560ee8a19c6c0957cd997acf0abb9e928078d293773da20ef66227"
     },
     {
       "id": "file:tests/test_claim_lock.py",
@@ -1931,7 +1944,7 @@
         "extractor": "filesystem",
         "source": "tests/test_gate_carried.py"
       },
-      "contentHash": "c51bc23f7a2917bf6ea5bcb781094de9c89524a845a3a57e01b30ceb20953443"
+      "contentHash": "b6822e8220224abe45dff739f7f4e5b92b374ffd58e8387fa770f2b6f38eca29"
     },
     {
       "id": "file:tests/test_gate_caveats.py",
@@ -1970,7 +1983,7 @@
         "extractor": "filesystem",
         "source": "tests/test_general_preset.py"
       },
-      "contentHash": "e9878203aac1dbae18eb1342e1f8011ae05761c50371ec4544c0820472a50708"
+      "contentHash": "280d0806e371aef6f6458d6a1c5daa546c0e1023297201e6229a550d472b1f5e"
     },
     {
       "id": "file:tests/test_golden_eval.py",
@@ -2360,7 +2373,7 @@
         "extractor": "filesystem",
         "source": "tests/test_w2_window.py"
       },
-      "contentHash": "d09160b935e0be3fc59044e49e41ab2521ef048c0181a5fc408769ae9232d829"
+      "contentHash": "58e4a77de5c2c0e5a50109e7a371848327b4088a4e26b8cc4bcba87142d66d0e"
     },
     {
       "id": "file:tests/test_workspace_plan.py",
@@ -2386,7 +2399,7 @@
         "extractor": "filesystem",
         "source": "tests/test_workspace_tools.py"
       },
-      "contentHash": "c9b5883fa366b53dcaf499557e583c63b5c1942000ffefaeabf5f44cb840f4fd"
+      "contentHash": "770c79e05709500ec2ccb282606ee74d31ca3758c4c7006dc48cdcd8d73a542b"
     },
     {
       "id": "file:tests/test_workspace.py",

@@ -267,12 +267,70 @@ async def test_every_container_is_removed_with_the_volumes_its_image_declares():
                                                            ["rm", "-fv", "agentsdk-cmd-1"]]
 
 
-async def test_a_kill_that_leaves_the_container_standing_raises():
+async def test_a_kill_that_leaves_the_container_standing_raises(monkeypatch):
+    monkeypatch.setattr(dk, "_KILL_SECONDS", 0.5)
     provider = ScriptedCli({"rm": 1, "inspect": 0})
     handle = _running(provider)
+    started = time.monotonic()
     with pytest.raises(WorkspaceUnavailable):
         await provider.kill(handle, "c-1")
     assert provider._spaces["w-1"].running["c-1"].kill.is_set(), "the command was not told it is killed"
+    inspects = [c for c in provider.calls if c[0] == "inspect"]
+    took = time.monotonic() - started
+    assert len(inspects) > 1 and 0.45 <= took < 0.7, (len(inspects), took, "waited for, then raised in time")
+
+
+async def test_a_kill_whose_container_another_removal_is_still_taking_returns():
+    """M56 docker gate: the kill's `rm -fv` fails because the command's own wait, woken by the kill,
+    is removing the container ("removal already in progress"), and one inspect still finds it.
+    The kill waits, by state, until it is gone, then returns: killed, no kill_error."""
+
+    class StillBeingRemoved(ScriptedCli):
+        def __init__(self):
+            super().__init__({"rm": 1})
+            self.standing = 3
+
+        async def _cli(self, *args, **kwargs):
+            if args[0] == "inspect":
+                self.calls.append(list(args))
+                self.standing -= 1
+                return (0 if self.standing >= 0 else 1), b"", b""
+            return await super()._cli(*args, **kwargs)
+
+    provider = StillBeingRemoved()
+    await provider.kill(_running(provider), "c-1")
+    assert [c[0] for c in provider.calls] == ["rm", "inspect", "inspect", "inspect", "inspect", "version"]
+
+
+@pytest.mark.parametrize("slow", ["rm", "inspect"])
+async def test_a_kill_ends_within_its_one_deadline_however_slow_docker_is(monkeypatch, slow):
+    """M56 r1 F-4: the wait for a container another removal is taking counted only between its
+    inspects, so a slow rm plus the whole wait passed the manager's 10 s bound. Every docker call
+    of a kill now runs with what remains of one deadline (DECISION-01b88fa4): a slow rm and a
+    standing container, or an inspect that never answers, end inside it, as WorkspaceUnavailable."""
+    monkeypatch.setattr(dk, "_KILL_SECONDS", 1.0)
+
+    class Slow(ScriptedCli):
+        def __init__(self):
+            super().__init__({"rm": 1, "inspect": 0})
+            self.timeouts = []
+
+        async def _cli(self, *args, timeout=dk._CLI_SECONDS, **kwargs):
+            self.timeouts.append(timeout)
+            took = {"rm": 0.6 if slow == "rm" else 0.0, "inspect": 0.1 if slow == "rm" else 60.0}.get(args[0], 0.0)
+            if took > timeout:  # as _cli does: its bound ends the call
+                await asyncio.sleep(timeout)
+                raise asyncio.TimeoutError
+            await asyncio.sleep(took)
+            return await super()._cli(*args, **kwargs)
+
+    provider = Slow()
+    started = time.monotonic()
+    with pytest.raises(WorkspaceUnavailable):
+        await provider.kill(_running(provider), "c-1")
+    took = time.monotonic() - started
+    assert 0.8 <= took < 1.2, took
+    assert all(t <= 1.0 for t in provider.timeouts) and len(provider.timeouts) >= 2, provider.timeouts
 
 
 async def test_a_kill_of_a_container_already_gone_returns():

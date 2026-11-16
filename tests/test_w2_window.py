@@ -26,7 +26,8 @@ DSN = normalise_database_url(os.environ.get("DATABASE_URL"))
 
 def held_locks() -> int:
     with psycopg.connect(DSN) as conn:
-        return conn.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 4").fetchone()[0]
+        # FR-195 (M56, NFR-55): the claim-lock's hold is a lease row, an advisory lock before.
+        return conn.execute("SELECT count(*) FROM claim_leases").fetchone()[0]
 
 
 def in_use() -> int:
@@ -76,10 +77,10 @@ async def test_a_cancellation_in_the_window_on_the_database_leaves_no_lock_and_n
     pool = postgres._pool(DSN)
     key = lock_key("fetch", "SYN-m25a", str(uuid.uuid4()))
     before_locks, before_use = await asyncio.to_thread(held_locks), await asyncio.to_thread(in_use)
-    conn = await asyncio.to_thread(claimlock._try_lock, pool, key)
+    conn = await asyncio.to_thread(claimlock._take, DSN, key, 30, None)
     assert conn is not None
     future = asyncio.get_running_loop().create_future()
-    task = asyncio.create_task(claimlock._completed(future, lambda c: claimlock._release(pool, c, key)))
+    task = asyncio.create_task(claimlock._completed(future, lambda c: claimlock._release(DSN, key, c[0])))
     for _ in range(3):
         await asyncio.sleep(0)
     future.set_result(conn)
@@ -90,7 +91,7 @@ async def test_a_cancellation_in_the_window_on_the_database_leaves_no_lock_and_n
     except asyncio.CancelledError:
         raised = True
     else:  # swallowed: the caller holds a lock nobody will release
-        await asyncio.to_thread(claimlock._release, pool, got, key)
+        await asyncio.to_thread(claimlock._release, DSN, key, got[0])
     assert raised, "the cancellation was swallowed"
     assert await asyncio.to_thread(held_locks) == before_locks, "the lock was left held"
     assert await asyncio.to_thread(in_use) == before_use, "the connection was not returned"

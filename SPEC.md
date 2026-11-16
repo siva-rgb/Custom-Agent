@@ -1525,7 +1525,8 @@ approved with it.
   - `tests/conftest.py`'s `_TRACKED` gains `claim_leases` (by `lock_key`, M56) and `paused_turns` (by `run_id`, M57) (AC-44, NFR-16);
   - `tests/test_general_preset.py`'s last-migration assertion, by each milestone that adds a migration (M55's `0029`);
   - `tests/test_distribution.py`'s `EXPECTED_EXAMPLES` gains three entries, example 46 (M55), 47 (M57) and 48 (M58), whose `--offline` modes its offline-run test runs as FR-194 states;
-  - FR-195's claim-lock tests coupled to the advisory lock or to holding a pooled connection (M56): `tests/test_claim_lock.py`'s two-process tests, `tests/test_gate_carried.py`'s C6 and lock-space tests, `tests/test_claim_lock_followup.py` and `tests/test_w2_window.py`;
+  - FR-195's claim-lock tests coupled to the advisory lock or to holding a pooled connection (M56): `tests/test_claim_lock.py`'s two-process tests, `tests/test_gate_carried.py`'s C6 and lock-space tests and its W2 interrupt test, which calls the advisory lock's helpers, `tests/test_claim_lock_followup.py` and `tests/test_w2_window.py`;
+  - `tests/test_workspace_tools.py`'s kill test of a container left standing, which shortens the Docker provider's kill deadline and asserts the kill waited for the container and raised within it (DECISION-3c2fcaeb, DECISION-01b88fa4, M56);
   - `tests/test_approvals.py`'s expired `decide`, which now records its `expiry` decision (FR-192, M55);
   - `tests/test_interruption_record.py`'s read-back interruption, compared with the item as stored (FR-192, M55);
   - `tests/test_telemetry.py`'s `_scrub`, which drops the `owner` column with the other ids (M55);

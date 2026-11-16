@@ -223,6 +223,16 @@ class Cancelled(WorkflowError):
     """Defined for Phase 2 (RunHandle.cancel)."""
 
 
+class ClaimLeaseLost(AgentSDKError):
+    """FR-195 (M56): a write under a claim-lock key whose lease its holder no longer holds -- it
+    lapsed, or another holder took the key. The write kept nothing; it counts as one of the key's
+    attempts (FR-98)."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        super().__init__(f"claim-lock key {key!r}: this holder's lease lapsed or was taken; nothing was written")
+
+
 class RunLeaseLost(AgentSDKError):
     """FR-191 (M55): the run was taken over by another owner while this Runner drove it. The
     run stopped its work and wrote nothing more; it stays `running` under its new owner."""

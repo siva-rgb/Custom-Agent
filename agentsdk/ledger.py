@@ -180,7 +180,11 @@ class LedgerStore(Protocol):
     claim is superseded at most once (DECISION-9de80b77)."""
 
     def record(self, *, tenant_id: str, project_id: str, ledger_run_id: str, statement: str,
-               contribution: NewContribution) -> tuple[EvidenceClaim, ClaimContribution, bool]: ...
+               contribution: NewContribution, lease: tuple[str, str] | None = None,
+               ) -> tuple[EvidenceClaim, ClaimContribution, bool]:
+        """`lease` (FR-195): the claim-lock key and holder token the write is made under, checked in
+        its own transaction; a store with no leases ignores it. The SDK passes it only when set."""
+        ...
 
     def supersede(self, *, tenant_id: str, project_id: str, ledger_run_id: str, old_claim_id: str,
                   statement: str, contribution: NewContribution) -> tuple[EvidenceClaim, ClaimContribution]: ...
@@ -505,10 +509,14 @@ class RunLedger:
         key = claim_key(_text("statement", statement, limit=MAX_STATEMENT))
 
         async def op(waited: float | None) -> tuple[ClaimView, bool, ClaimContribution]:
+            from .claimlock import held
+
             contribution = await self._new(supporting, contradicting, confidence, None)
+            lease = held()  # FR-195: the write checks the key's lease in its own transaction
             claim, made, new = await self._call(
                 self._store().record, tenant_id=self.tenant_id, project_id=self.project_id,
-                ledger_run_id=self.ledger_run_id, statement=statement, contribution=contribution)
+                ledger_run_id=self.ledger_run_id, statement=statement, contribution=contribution,
+                **({} if lease is None else {"lease": lease}))
             view = await self._call(self.reader().claim, claim.claim_id)
             if self._emit is not None:
                 from .events import EventType
