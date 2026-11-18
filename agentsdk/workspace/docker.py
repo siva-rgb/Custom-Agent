@@ -683,6 +683,43 @@ class DockerProvider:
         if space.noise is not None:
             space.noise.cancel()  # it writes nothing: it only reads to the stream's end
 
+    async def stop_egress(self, handle: WorkspaceHandle) -> None:
+        """FR-193 (M57): a detached run's workspace, forgotten here without removal: its commands
+        killed, its proxy stopped, and the proxy's container and network removed; its volume kept."""
+        space = self._spaces.pop(handle.workspace_id, None)
+        if space is None:
+            return
+        for command in list(space.running.values()):
+            command.kill.set()
+        await through(self._stop_egress(space))
+        if space.network != "none":
+            await through(self._rm(proxy_name(handle.workspace_id)))
+            await self._cli("network", "rm", space.network)
+
+    async def start_egress(self, handle: WorkspaceHandle) -> None:
+        """FR-199 (M57): a workspace `list_owned` names, taken into this provider's keeping, its
+        proxy and network made again when its spec has egress. Its empty volume's baseline is not
+        known here, so its size counts the volume's root as well (a few KiB over, declared)."""
+        space = self._spaces.get(handle.workspace_id)
+        if space is None:
+            space = self._spaces[handle.workspace_id] = _Space(handle)
+            # Pre-review F6-1: a process that died left its containers -- its proxy, a command it
+            # never saw end -- and its network: removed first, or no proxy starts again.
+            code, out, _ = await self._cli("ps", "-aq", "--filter", f"label=agentsdk.workspace={handle.workspace_id}")
+            if code == 0:
+                await through(self._rm(*out.decode().split()))
+            with contextlib.suppress(Exception):
+                await self._cli("network", "rm", network_name(handle.workspace_id))
+        if handle.spec.egress and space.proxy is None:
+            try:
+                await self._start_egress(handle, space)
+            except BaseException:
+                await through(self._stop_egress(space))
+                await through(self._rm(proxy_name(handle.workspace_id)))
+                with contextlib.suppress(Exception):
+                    await self._cli("network", "rm", network_name(handle.workspace_id))
+                raise
+
     @contextlib.asynccontextmanager
     async def _helper(self, handle: WorkspaceHandle, volume: str | None = None) -> AsyncIterator[str]:
         """A container over the volume -- the workspace's, or `volume` -- that is created and never

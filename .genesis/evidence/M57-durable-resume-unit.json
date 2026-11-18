@@ -1,0 +1,22 @@
+{
+  "task": "M57-durable-resume",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_durable_resume.py -q -p no:cacheprovider",
+  "started_at": "2026-11-18T03:13:00.738Z",
+  "observed_at": "2026-11-18T03:14:16.156Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "........................................................................ [ 81%]\r\n................                                                         [100%]\r\n88 passed, 5 deselected in 74.34s (0:01:14)\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "272f6e9653240d369c1d9a66267d3244cba1fc4e",
+    "dirty": true
+  },
+  "source_hash": "4c9173001d45083a72b310a42078c9b0dd232518a37e562079c01e769feab9fc",
+  "environment": {
+    "node": "v20.10.0",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "f24e8c079fb54dd7ed53dd94a7f543f0757d4429c980f0dd7e91807e998e2498"
+}

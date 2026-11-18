@@ -1276,7 +1276,17 @@ def _spy_owned_writes(monkeypatch):
         note("decision", made.source, kw)
         return real_decision(self, made, **kw)
 
-    for name, fn in (("append_interruption", append), ("expire", expire), ("append_decision", decision)):
+    # FR-196 (M57, NFR-55): a paused turn writes its interruptions through append_pause, each an
+    # "interruption" write carrying append_pause's owner.
+    real_pause = PostgresInterruptionStore.append_pause
+
+    def pause(self, items, *args, **kw):
+        for _, decided in items:
+            note("interruption", None if decided is None else decided.source, kw)
+        return real_pause(self, items, *args, **kw)
+
+    for name, fn in (("append_interruption", append), ("expire", expire), ("append_decision", decision),
+                     ("append_pause", pause)):
         monkeypatch.setattr(PostgresInterruptionStore, name, fn)
     return writes
 

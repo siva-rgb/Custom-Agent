@@ -460,8 +460,17 @@ async def kill_a_runner(chosen, tenant: str, project: str, store: str, persisten
         return workspace_id, run_id, witness, None
     dead = Runner({"sleeper": Sleeper()}, workspace_provider=chosen, persistence=persistence)
     dead._workspaces.owner = _dead_label()
-    handle = await dead.start(doomed_agent("sleeper:m"), "Run sleep 3600.",
-                              RunConfig(tenant_id=tenant, project_id=project, max_turns=3))
+    # Its run's lease, too, is held as the gone process (FR-199, M57): a killed Runner's unlapsed
+    # lease spares nothing from reaping, and a live process's would.
+    from agentsdk import leases
+
+    real_owner = leases.new_owner
+    leases.new_owner = lambda runner_id: f"{_dead_label()}:{runner_id}:{uuid.uuid4().hex[:12]}"
+    try:
+        handle = await dead.start(doomed_agent("sleeper:m"), "Run sleep 3600.",
+                                  RunConfig(tenant_id=tenant, project_id=project, max_turns=3))
+    finally:
+        leases.new_owner = real_owner
     witness, workspace_id = None, None
     deadline = time.monotonic() + 30
     while witness is None and time.monotonic() < deadline:

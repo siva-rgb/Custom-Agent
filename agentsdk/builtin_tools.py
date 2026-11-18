@@ -826,8 +826,10 @@ def _file_tool(name: str, description: str, properties: dict[str, Any], required
                 "additionalProperties": False,
             },
             configuration={"root": root.path, **configuration},
-            # Read-only and confined, so its calls may run beside each other (FR-44).
+            # Read-only and confined, so its calls may run beside each other (FR-44), and run
+            # again on resume (FR-198).
             concurrency_safe=True,
+            idempotent=True,
         ),
         fn=fn,
     )
@@ -1541,8 +1543,10 @@ def fetch_tool(
             # The tool's own deadline is the one that reports; the executor's is a backstop.
             timeout_seconds=options.timeout + 5,
             result_provenance=ResultProvenance.external(),
-            # A read with no side effects, so its calls may run beside each other (FR-44).
+            # A read with no side effects, so its calls may run beside each other (FR-44), and run
+            # again on resume (FR-198).
             concurrency_safe=True,
+            idempotent=True,
             configuration={
                 "allowlist": sorted(options.allowlist),
                 "max_bytes": options.max_bytes,
@@ -1616,8 +1620,10 @@ def web_search_tool(
             },
             result_provenance=ResultProvenance.external(),
             configuration={"max_results": cap, "max_result_chars": size},
-            # A query with no side effects, so its calls may run beside each other (FR-44).
+            # A query with no side effects, so its calls may run beside each other (FR-44), and run
+            # again on resume (FR-198).
             concurrency_safe=True,
+            idempotent=True,
         ),
         fn=web_search,
     )

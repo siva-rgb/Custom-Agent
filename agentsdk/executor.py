@@ -34,6 +34,8 @@ from typing import Any
 import jsonschema
 
 from .errors import (
+    OutcomeUnknown,
+    WorkspaceLost,
     ToolApprovalCheckFailed,
     ToolApprovalRejected,
     ToolBlocked,
@@ -407,6 +409,47 @@ class ToolExecutor:
         )
         prepared.approved = ApprovedCall(interruption_id=interruption.interruption_id, request=copy.deepcopy(request))
         return interruption
+
+    async def resumed(self, call: ToolCall, interruption_id: str | None = None,
+                      request: dict[str, Any] | None = None) -> PreparedCall | Failed:
+        """FR-197 (M57): a prepared call of a paused turn, ready for step 6 again. `call` is its
+        post-hook call as recorded; only step 1 runs again -- resolved by name and, for an MCP tool,
+        checked against the catalog -- so no before_tool hook runs twice. An approved MCP call whose
+        tool's hash is no longer the one approved is blocked (NFR-36)."""
+        state = _CallState()
+        try:
+            tool = self._registry.get(call.name)
+        except ToolNotFound as exc:
+            return await self._failed(call, exc, state)
+        state.tool = tool
+        blocked = getattr(self._registry, "blocked", None)
+        reason = None
+        if blocked is not None:
+            try:
+                reason = await blocked(call.name)
+            except Exception as exc:  # noqa: BLE001 - fail closed
+                reason = f"{call.name} could not be checked against the catalog: {type(exc).__name__}"
+        approved_hash = (request or {}).get("tool_hash")
+        if reason is None and approved_hash is not None \
+                and (tool.spec.configuration or {}).get("tool_hash") != approved_hash:
+            reason = f"{call.name} changed since this call was approved"
+        if reason is not None:
+            return await self._failed(call, ToolBlocked(reason), state)
+        approved = None if interruption_id is None else ApprovedCall(interruption_id=interruption_id,
+                                                                     request=copy.deepcopy(request or {}))
+        return PreparedCall(issued=call, tool_call=call, tool=tool, state=state, approved=approved)
+
+    async def outcome_unknown(self, prepared: PreparedCall) -> Failed:
+        """FR-198 (M57): a call started before its run's process stopped, of a tool not idempotent."""
+        return await self._failed(prepared.issued, OutcomeUnknown(
+            "this call was started before the run's process stopped; it may or may not have happened"),
+            prepared.state, tool_reached=False)
+
+    async def workspace_lost(self, prepared: PreparedCall) -> Failed:
+        """FR-199 (M57): a prepared call of a workspace tool whose run's workspace was lost."""
+        return await self._failed(prepared.issued, WorkspaceLost(
+            "this run's workspace was lost while it was stopped: a new one was started, and this call did not run"),
+            prepared.state, tool_reached=False)
 
     async def check_failed(self, prepared: PreparedCall, reason: str) -> Failed:
         """FR-113, NFR-30: a call that requires approval but whose interruption could not

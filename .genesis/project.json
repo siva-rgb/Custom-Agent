@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-11-16T12:15:31.659Z"
+    "updated_at": "2026-11-18T06:54:19.396Z"
   },
   "policy": {
     "ponytail": "full",
@@ -25,7 +25,7 @@
   "lifecycle": {
     "phase": "build",
     "status": "active",
-    "active_task": "M57-durable-resume",
+    "active_task": "M58-durable-contention",
     "blocker": null,
     "next_action": "Run the task pre-flight."
   },
@@ -34,8 +34,8 @@
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-11-16T08:57:04.568Z",
-      "source_hash": "f152612718b155df5f5b1d9a004ffdd20400824332c4096660cb2c3588539086",
+      "at": "2026-11-17T05:13:30.271Z",
+      "source_hash": "41548270d70033014bd0af2d1a2eba77fc8d89108583eaa2e2020d6293b3ad3c",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -416,13 +416,13 @@
       ]
     },
     "plan_check": {
-      "at": "2026-11-16T09:23:28.138Z",
+      "at": "2026-11-17T05:20:02.924Z",
       "source_hash": "9277329a47ea170ef3652b00f88fc0d832e50b106e5c273fb14a58eebadb7b58"
     },
     "plan_approval": {
       "human": "siva-rgb (owner)",
-      "reason": "Plan unchanged; re-approved after the NFR-55 amendment for M56 r1 (DECISION-01b88fa4)",
-      "at": "2026-11-16T09:23:28.387Z",
+      "reason": "M57 batched amendment re-approved with the spec; M57 continues",
+      "at": "2026-11-17T05:20:03.176Z",
       "source_hash": "9277329a47ea170ef3652b00f88fc0d832e50b106e5c273fb14a58eebadb7b58"
     }
   },
@@ -810,12 +810,12 @@
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "f152612718b155df5f5b1d9a004ffdd20400824332c4096660cb2c3588539086",
+      "source_hash": "41548270d70033014bd0af2d1a2eba77fc8d89108583eaa2e2020d6293b3ad3c",
       "approval": {
         "human": "siva-rgb (owner)",
-        "reason": "NFR-55 list amended for M56 r1 F-5 and F-6: the W2 interrupt test and the Docker standing-container kill test (DECISION-01b88fa4)",
-        "at": "2026-11-16T09:23:27.849Z",
-        "source_hash": "f152612718b155df5f5b1d9a004ffdd20400824332c4096660cb2c3588539086"
+        "reason": "M57 batched amendment: NFR-55 spy-test entry, FR-197 rebuilt spend per DECISION-23552895, AC-115 aligned",
+        "at": "2026-11-17T05:20:02.614Z",
+        "source_hash": "41548270d70033014bd0af2d1a2eba77fc8d89108583eaa2e2020d6293b3ad3c"
       }
     }
   ],
@@ -3047,6 +3047,38 @@
       "status": "accepted",
       "source": "M56 round 1 repairs, probes in the scratchpad, 2026-11-16",
       "recorded_at": "2026-11-16T09:23:49.252Z"
+    },
+    {
+      "id": "DECISION-c7e1a9ee",
+      "title": "M57 pre-flight: one staged milestone, two pre-reviewers, Fable 5.2 reviews round 1",
+      "text": "M57 is built as one milestone as planned (P6-D19), staged: paused turn (FR-196), resume (FR-197), unknown outcomes (FR-198), workspace on resume (FR-199), planned stops (FR-193), example 47 (FR-200), with gates and review once at the end. Two adversarial pre-reviewers (Fable 5.2, Sonnet 5.5; probes only) run before the brief. Round 1 is reviewed by Fable 5.2. Approved-test edits are only NFR-55's M57 entries (conftest _TRACKED paused_turns, the last-migration assertion to 0031, EXPECTED_EXAMPLES example 47); any other approved test FR-198's default flip breaks is brought to the owner before it is edited.",
+      "status": "accepted",
+      "source": "owner pre-flight 2026-11-16",
+      "recorded_at": "2026-11-16T12:24:03.404Z"
+    },
+    {
+      "id": "DECISION-23552895",
+      "title": "A resumed run reports its own usage; its rebuilt budget counts its children's",
+      "text": "FR-197 (M57): a resume rebuilds the run's RunResult usage and cost, and its runs row, from the run's own ModelCalled and WorkspaceCommandEnded events alone, as a delegating run that never stopped reports them (its children's spend stays on their rows and events). The rebuilt BudgetGovernor is charged with the run's spend and each descendant's, so the budget resumes where it stood. Found by example 47's spend check: the literal FR-197 wording counted children spawned before the stop but not after. FR-197's text is amended to match, batched with NFR-55's spy-test entry.",
+      "status": "accepted",
+      "source": "owner, M57 AskUserQuestion 2026-11-17",
+      "recorded_at": "2026-11-17T05:12:57.882Z"
+    },
+    {
+      "id": "DECISION-41221975",
+      "title": "M57 round 1 (Fable 5.2) approved; F1 to F4 repaired in M57 by sweeps, no further review (owner)",
+      "text": "Owner 2026-11-17, DECISION-c697f36c applies. F1: one loop helper clears the paused flag before every TOOL message write (all three sites), and a test refuses any other Role.TOOL write in the loop. F2: AgentLoop no longer resets control.paused at construction. F3: resume refuses live lease only after the tenancy read, so another tenancy gets unknown. F4: every outcome decided without running while a turn is paused (rejected, failed re-resolution, workspace_lost, outcome_unknown) is recorded finished. Then mutants, older suites, all gates at the final hash, and the owner re-approves independent-review before complete.",
+      "status": "accepted",
+      "source": "M57 round 1 verdict, .genesis/project.json independent-review evidence",
+      "recorded_at": "2026-11-17T15:15:44.635Z"
+    },
+    {
+      "id": "DECISION-79f34361",
+      "title": "M57: gate timeout raised to 10800000 ms (owner)",
+      "text": "The docker gate took 1 h 52 min at M55 and M56 and 2 h 5 min at M57 (11 new Docker tests); the 7200000 limit of DECISION-dda032f4 killed M57 first docker gate at 96 percent with no hang. From M57 on, gates run with --timeout 10800000 in the background, kept awake.",
+      "status": "accepted",
+      "source": "M57 gate evidence 2026-11-17",
+      "recorded_at": "2026-11-17T15:15:45.269Z"
     }
   ],
   "knowledge": [
@@ -4473,6 +4505,14 @@
       "source": "owner answer 2026-11-12",
       "tags": [],
       "recorded_at": "2026-11-12T12:39:38.722Z"
+    },
+    {
+      "id": "KNOWLEDGE-dfcbec4e",
+      "title": "M57 round 1 repairs as built (F1-F4), gates at 4c9173001d45",
+      "text": "Per DECISION-41221975 (sweep all four, no further review round). F1: every TOOL message is written by AgentLoop._append_tool, which clears the paused flag first; resume, normal and cancel sites use it; an AST test fails on a fourth site. F2: AgentLoop.__init__ no longer resets the paused flag, so aclose() during a resumed loop's history read detaches the run and keeps its reattached workspace. F3: Runner.resume reads the tenancy before refusing 'live lease', so another tenancy's run is 'unknown'. F4: AgentLoop._finish records as finished every outcome decided without running (rejected, failed re-resolution, workspace lost, outcome unknown), so a later resume neither repeats nor re-emits them. 8 new tests (93 in tests/test_durable_resume.py: 88 non-Docker, 5 Docker); 9 mutants R1-R4e all killed. Gates at source hash 4c9173001d45: unit 88 passed, regression 4,111 passed, Docker 223 passed. The first run at this hash failed example 41 postgres-9 once because the host itself could not reach the egress witness address; it passed alone (95 s) and in the full rerun. Independent-review is stale and needs the owner's re-approval.",
+      "source": "M57 round 1 Fable 5.2 verdict 2026-11-17; .genesis/evidence/M57-durable-resume-*.json",
+      "tags": [],
+      "recorded_at": "2026-11-18T05:39:22.683Z"
     }
   ],
   "tasks": [
@@ -4495,9 +4535,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb (owner)",
-            "reason": "NFR-55 list amended for M56 r1 F-5 and F-6: the W2 interrupt test and the Docker standing-container kill test (DECISION-01b88fa4)",
-            "source_hash": "131ad5a2c6862aaf92289f7f318ba437be06252e6c8b2710d9da00d70815c2a0",
-            "observed_at": "2026-11-16T09:23:27.849Z"
+            "reason": "M57 batched amendment: NFR-55 spy-test entry, FR-197 rebuilt spend per DECISION-23552895, AC-115 aligned",
+            "source_hash": "57f34719401a573aef6828a53b236246029fead9384fd6d2efd2eaf2420b89ba",
+            "observed_at": "2026-11-17T05:20:02.614Z"
           }
         }
       ],
@@ -4507,7 +4547,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-11-16T09:23:27.849Z"
+      "updated_at": "2026-11-17T05:20:02.614Z"
     },
     {
       "id": "M1-primitives",
@@ -8537,7 +8577,7 @@
     {
       "id": "M57-durable-resume",
       "outcome": "A top-level run paused on tool approval records its turn and is resumed by another process with the same spec and configuration: no finished call or hook repeated, unknown outcomes reported, spend continuous, its workspace reattached or replaced; aclose() detaches a paused run and spares its workspace",
-      "state": "active",
+      "state": "done",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -8561,29 +8601,49 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_durable_resume.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M57-durable-resume-unit.json",
+            "source_hash": "4c9173001d45083a72b310a42078c9b0dd232518a37e562079c01e769feab9fc",
+            "hash": "f24e8c079fb54dd7ed53dd94a7f543f0757d4429c980f0dd7e91807e998e2498",
+            "observed_at": "2026-11-18T03:14:16.156Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M57-durable-resume-regression.json",
+            "source_hash": "4c9173001d45083a72b310a42078c9b0dd232518a37e562079c01e769feab9fc",
+            "hash": "f48ace7c0cac450f295255ba16bafca309e5a14ab0bee7115c059c04c247e2cb",
+            "observed_at": "2026-11-18T03:55:11.049Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M57-durable-resume-docker.json",
+            "source_hash": "4c9173001d45083a72b310a42078c9b0dd232518a37e562079c01e769feab9fc",
+            "hash": "cfd1a4aec22d8db66262d046555971500c30fc1dd03c9ab671cbe6bb862dfcfa",
+            "observed_at": "2026-11-18T05:38:50.645Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "...",
+            "source_hash": "4c9173001d45083a72b310a42078c9b0dd232518a37e562079c01e769feab9fc",
+            "observed_at": "2026-11-18T06:42:01.785Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -8592,12 +8652,12 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-13T07:21:20.925Z",
-      "updated_at": "2026-11-13T07:21:20.926Z"
+      "updated_at": "2026-11-18T06:54:19.395Z"
     },
     {
       "id": "M58-durable-contention",
       "outcome": "General agents of two tenancies in several processes, killed at random while paused, holding claim leases and renewing, are each resumed exactly once with nothing repeated or crossed, Phase 6 increment 1 exit signal",
-      "state": "queued",
+      "state": "active",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -10864,6 +10924,33 @@
       "task": "M56-claim-leases",
       "human": "siva-rgb (owner)",
       "reason": "Round 1 approved with nothing blocking; its nine findings repaired in M56 under the owner's choices (DECISION-01b88fa4, DECISION-d53dc09a); final gates pass at the repaired hash; owner re-approves per DECISION-c697f36c",
+      "revision": null
+    },
+    {
+      "id": "9232cddf-c618-4fcd-9091-eb672a4411fc",
+      "at": "2026-11-17T05:13:08.173Z",
+      "action": "requeue",
+      "task": "M57-durable-resume",
+      "human": "siva-rgb (owner)",
+      "reason": "Batched spec amendment (owner, 2026-11-17): NFR-55 gains the spy-test entry, FR-197's rebuilt spend per DECISION-23552895; spec and plan re-approved before the task resumes",
+      "revision": null
+    },
+    {
+      "id": "e70c909b-de85-4469-8a13-8dbbf43ec7e2",
+      "at": "2026-11-17T14:52:59.973Z",
+      "action": "approve",
+      "task": "M57-durable-resume",
+      "human": "Fable 5.2 independent L4 reviewer (M57 round 1)",
+      "reason": "Approved with nothing blocking, on source hash c1072ea561ac. Verified first-hand in an out-of-repository copy: gate file 80 passed; 22 mutants sampled across the pre-review ledger (one on Docker) all killed, each applied and restored by SHA-256; example 36 stand-in fires once on Postgres and is load-bearing; example 36 per-run Docker time equal at HEAD and M57 (26 to 30 s), so the gate stderr dump is the ten-times test crossing faulthandler_timeout, not a hang; the MCP call_timeout race reproduces at HEAD. Four non-blocking findings, each reproduced by a probe, to be repaired in M57 under DECISION-c697f36c: (1) aclose during a collaborator CancelledError cleanup detaches the run after its cancelled TOOL message removed the paused_turns row, leaving it running and never resumable; (2) AgentLoop construction resets control.paused on a resumed run, so aclose before the continued turn begins removes the reattached workspace instead of detaching; (3) Runner.resume answers live lease, not unknown, for a run of another tenancy that the same Runner drives (FR-197, NFR-58); (4) a call rejected before the stop is not recorded in finished and its ToolCalled event is written again on resume. Not probed: threads and cross-thread detach, cross-host resume, the full Docker gate rerun, and the 710 s of Docker gate time not explained by the five new tests.",
+      "revision": null
+    },
+    {
+      "id": "2c47fe0e-27af-4d6a-9631-8247f080c1af",
+      "at": "2026-11-18T06:42:01.785Z",
+      "action": "approve",
+      "task": "M57-durable-resume",
+      "human": "siva-rgb (owner)",
+      "reason": "...",
       "revision": null
     }
   ],

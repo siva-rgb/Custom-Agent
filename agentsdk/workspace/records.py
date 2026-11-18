@@ -145,6 +145,10 @@ class InMemoryWorkspaceStore:
             return sorted((r for r in self._snapshots.values() if (r.tenant_id, r.project_id) == (tenant_id, project_id)),
                           key=lambda r: r.created_at)
 
+    def resumable_runs(self, run_ids: list[str]) -> set[str]:
+        """FR-199 (M57): no run in memory is resumed by another process, so none is spared."""
+        return set()
+
     def record_workspace(self, record: WorkspaceRecord) -> None:
         with self._lock:
             if record.workspace_id in self._spaces:

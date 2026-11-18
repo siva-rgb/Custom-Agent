@@ -370,6 +370,13 @@ class WorkspaceProvider(Protocol):
 
     async def list_snapshots(self, labels: Mapping[str, str]) -> list[SnapshotHandle]: ...
 
+    # FR-193, FR-199 (M57): a detached run's egress workspace has its proxy and network removed by
+    # `stop_egress`, its volume kept; `start_egress` takes a workspace `list_owned` names into this
+    # provider's keeping, its proxy started again when its spec has egress.
+    async def stop_egress(self, handle: WorkspaceHandle) -> None: ...
+
+    async def start_egress(self, handle: WorkspaceHandle) -> None: ...
+
 
 # =================================================================================================
 # FakeProvider (FR-139)
@@ -973,6 +980,20 @@ class FakeProvider:
             space.folder = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="agentsdk-server-"))
             await asyncio.to_thread(_written, space.folder, files)
         return ServerLaunch(command, tuple(args), dict(handle.spec.env), str(space.folder))
+
+    async def stop_egress(self, handle: WorkspaceHandle) -> None:
+        """FR-193: the workspace's proxy stopped, its files kept."""
+        space = self._spaces.get(handle.workspace_id)
+        if space is not None and space.proxy is not None:
+            proxy, space.proxy = space.proxy, None
+            await proxy.close()
+
+    async def start_egress(self, handle: WorkspaceHandle) -> None:
+        """FR-199: a workspace this fake still holds, its proxy started again. Its workspaces die
+        with its process, so another process finds none."""
+        space = self._space(handle)
+        if space.handle.spec.egress and space.proxy is None:
+            space.proxy = self._proxy(space)
 
     async def list_owned(self, labels: Mapping[str, str]) -> list[WorkspaceHandle]:
         return [s.handle for s in self._spaces.values()

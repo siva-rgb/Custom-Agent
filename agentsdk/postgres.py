@@ -247,20 +247,14 @@ def _message_to_columns(message: Message) -> tuple[Any, Any]:
         if message.tool_calls
         else None
     )
-    tool_results = (
-        [
-            {
-                "tool_call_id": r.tool_call_id,
-                "content": r.content,
-                "is_error": r.is_error,
-                "provenance": _provenance_to_json(r.provenance),
-            }
-            for r in message.tool_results
-        ]
-        if message.tool_results
-        else None
-    )
+    tool_results = [_result_to_json(r) for r in message.tool_results] if message.tool_results else None
     return (Jsonb(tool_calls) if tool_calls else None, Jsonb(tool_results) if tool_results else None)
+
+
+def _result_to_json(result: ToolResult) -> dict[str, Any]:
+    """One tool result as a TOOL message's row holds it (and FR-196's paused turn)."""
+    return {"tool_call_id": result.tool_call_id, "content": result.content, "is_error": result.is_error,
+            "provenance": _provenance_to_json(result.provenance)}
 
 
 def _message_from_row(row: tuple) -> Message:
@@ -383,7 +377,7 @@ def column_rejection_reason(value: Any, sql_type: str) -> str | None:
     return None
 
 
-def _insert_message(conn: Any, scope: RunScope, run_id: str, message: Message) -> None:
+def _insert_message(conn: Any, scope: RunScope, run_id: str, message: Message) -> int:
     """One message row, on the caller's connection and inside its transaction, with
     the messages lock already taken (FR-9; M20a lets one transaction hold it with an
     event)."""
@@ -416,6 +410,7 @@ def _insert_message(conn: Any, scope: RunScope, run_id: str, message: Message) -
         FROM runs r LEFT JOIN messages m ON m.run_id = r.run_id
         WHERE r.run_id = %s AND r.tenant_id = %s AND r.project_id = %s
         GROUP BY r.run_id, r.tenant_id, r.project_id
+        RETURNING sequence_no
         """,
         (
             uuid.uuid4(),
@@ -434,6 +429,27 @@ def _insert_message(conn: Any, scope: RunScope, run_id: str, message: Message) -
             f"{scope.project_id!r}: a message cannot be filed against a "
             "run that does not exist or belongs to someone else"
         )
+    [sequence_no] = cursor.fetchone()
+    if message.role is Role.TOOL:
+        # FR-196 (M57): a turn's TOOL message ends its pause, in this same transaction.
+        conn.execute("DELETE FROM paused_turns WHERE run_id = %s", (run_id,))
+    return sequence_no
+
+
+def _insert_paused_turn(conn: Any, run_id: str, sequence_no: int, finished: dict[int, Any],
+                        prepared: dict[int, Any]) -> None:
+    """FR-196 (M57): a run's paused turn, inside the caller's transaction, its tenancy the run row's.
+    By position: `finished` a ToolResult, `prepared` (post-hook ToolCall, interruption id or None)."""
+    cursor = conn.execute(
+        "INSERT INTO paused_turns (run_id, tenant_id, project_id, sequence_no, finished, prepared)"
+        " SELECT run_id, tenant_id, project_id, %s, %s, %s FROM runs WHERE run_id = %s",
+        (sequence_no, Jsonb({str(i): _result_to_json(r) for i, r in finished.items()}),
+         Jsonb({str(i): {"call": {"id": c.id, "name": c.name, "arguments": c.arguments},
+                         "interruption_id": interruption_id}
+                for i, (c, interruption_id) in prepared.items()}),
+         run_id))
+    if cursor.rowcount != 1:
+        raise ValueError(f"no run {run_id!r}: its paused turn cannot be recorded")
 
 
 class PostgresSessionStore:
@@ -456,12 +472,13 @@ class PostgresSessionStore:
             )
         return scope
 
-    def append(self, run_id: str, message: Message) -> None:
+    def append(self, run_id: str, message: Message) -> int:
+        """Returns the message's sequence_no (FR-196)."""
         scope = self._bound(run_id)
         with _checkout(self._dsn) as conn:
             with conn.transaction():
                 _serialise_writers(conn, run_id, _LOCK_MESSAGES)
-                _insert_message(conn, scope, run_id, message)
+                return _insert_message(conn, scope, run_id, message)
 
     def append_with_event(
         self, run_id: str, message: Message, sink: Any, event_type: EventType, payload: dict[str, Any]
@@ -1002,6 +1019,172 @@ class PostgresRunStore:
             rows = conn.execute("SELECT run_id, owner FROM runs WHERE run_id = ANY(%s::uuid[])",
                                 (list(run_ids),)).fetchall()
         return {str(r[0]): r[1] for r in rows}
+
+    # FR-197 (M57): the manifest fields a resume is compared against, as stored.
+    RESUME_COMPARED = ("agent_spec_hash", "instructions_hash", "model_id", "tools_sent", "workspace",
+                       "budget_policy", "budget_reservations", "gate_policy", "mcp_servers", "max_output_tokens",
+                       "reasoning_effort", "scheduler_limits", "approval_timeout", "role_turns")
+
+    def resume_state(self, run_id: str, tenant_id: str, project_id: str) -> dict[str, Any] | None:
+        """FR-197 (M57): what a resume of the run checks before it writes anything, or None for a run
+        unknown in this tenancy. One read: the row, its manifest's compared fields, whether it has a
+        plan or a paused turn, and whether its lease is live by the database's clock."""
+        try:
+            uuid.UUID(str(run_id))
+        except ValueError:
+            return None
+        fields = ", ".join(f"m.{name}" for name in self.RESUME_COMPARED)
+        with _checkout(self._dsn) as conn:
+            row = conn.execute(
+                f"SELECT r.status, r.parent_run_id, r.owner, COALESCE(r.lease_expires_at > now(), false),"
+                f" r.max_turns, r.principal_context,"
+                f" EXISTS (SELECT 1 FROM plan_versions p WHERE p.run_id = r.run_id),"
+                f" EXISTS (SELECT 1 FROM paused_turns t WHERE t.run_id = r.run_id), {fields}"
+                f" FROM runs r LEFT JOIN execution_manifests m ON m.run_id = r.run_id"
+                f" WHERE r.run_id = %s AND r.tenant_id = %s AND r.project_id = %s",
+                (run_id, tenant_id, project_id)).fetchone()
+        if row is None:
+            return None
+        status, parent, owner, live, max_turns, principal, plan, paused = row[:8]
+        return {"status": status, "parent_run_id": parent, "owner": owner, "lease_live": live,
+                "max_turns": max_turns, "principal_context": principal, "plan": plan, "paused": paused,
+                "manifest": dict(zip(self.RESUME_COMPARED, row[8:]))}
+
+    def claim(self, run_id: str, tenant_id: str, project_id: str, owner: str,
+              lease_seconds: float) -> tuple[str | None, list[str]] | None:
+        """FR-197 (M57): takes a running run whose lease has lapsed, and its descendants still
+        running (P6-D18), for `owner`, in one transaction. Returns (the previous owner, the orphans'
+        run ids), or None when the run was not there to take -- of two claims at once, exactly one
+        gets it."""
+        with _checkout(self._dsn) as conn:
+            with conn.transaction():
+                # The row locked first, so the owner read is the one this claim replaces.
+                before = conn.execute("SELECT owner FROM runs WHERE run_id = %s AND tenant_id = %s"
+                                      " AND project_id = %s FOR UPDATE", (run_id, tenant_id, project_id)).fetchone()
+                taken = conn.execute(
+                    "UPDATE runs SET owner = %s, lease_expires_at = now() + make_interval(secs => %s::float8)"
+                    " WHERE run_id = %s AND tenant_id = %s AND project_id = %s AND status = 'running'"
+                    " AND lease_expires_at < now() AND EXISTS (SELECT 1 FROM paused_turns p"
+                    " WHERE p.run_id = runs.run_id) RETURNING run_id",
+                    (owner, lease_seconds, run_id, tenant_id, project_id)).fetchone()
+                if taken is None or before is None:
+                    return None
+                taken = before
+                orphans = conn.execute(
+                    "WITH RECURSIVE tree AS (SELECT run_id FROM runs WHERE parent_run_id = %s"
+                    " UNION SELECT r.run_id FROM runs r JOIN tree t ON r.parent_run_id = t.run_id)"
+                    " UPDATE runs SET owner = %s, lease_expires_at = now() + make_interval(secs => %s::float8)"
+                    " WHERE run_id IN (SELECT run_id FROM tree) AND status = 'running' RETURNING run_id",
+                    (run_id, owner, lease_seconds)).fetchall()
+        return taken[0], [str(r[0]) for r in orphans]
+
+    def settle_resumed(self, run_id: str, orphans: list[str], owner: str) -> list[str]:
+        """FR-197, FR-198 (M57): what a resume settles first, as `owner`, in one transaction. The run's
+        own input requests still pending are decided `cancel` (their calls are OutcomeUnknown), and
+        each orphan the claim took ends `cancelled`, its pending interruptions decided `cancel`.
+        Returns the tool_call_ids of the run's cancelled input requests. An orphan's stream gets no
+        terminal event: its row and decisions are its record (declared)."""
+        decide = (
+            "INSERT INTO interruption_decisions (decision_id, interruption_id, tenant_id, project_id, decision,"
+            " source, decided_at) SELECT gen_random_uuid(), i.interruption_id, i.tenant_id, i.project_id,"
+            " CASE WHEN i.kind = 'tool_approval' THEN 'reject' ELSE 'cancel' END, 'cancel', clock_timestamp()"
+            " FROM interruptions i WHERE i.run_id = %s AND {only} NOT EXISTS (SELECT 1 FROM interruption_decisions d"
+            " WHERE d.interruption_id = i.interruption_id) RETURNING (SELECT tool_call_id FROM interruptions j"
+            " WHERE j.interruption_id = interruption_decisions.interruption_id)")
+        with _checkout(self._dsn) as conn, conn.transaction():
+            _owned(conn, run_id, owner)
+            conn.execute(decide.format(only="i.kind <> 'tool_approval' AND"), (run_id,))
+            # Every input request since the turn paused, this resume's or an earlier one's (pre-review N4).
+            asked = [r[0] for r in conn.execute(
+                "SELECT DISTINCT i.tool_call_id FROM interruptions i JOIN paused_turns t USING (run_id)"
+                " WHERE i.run_id = %s AND i.kind <> 'tool_approval' AND i.created_at >= t.created_at",
+                (run_id,))]
+            for orphan in orphans:
+                _owned(conn, orphan, owner)
+                conn.execute(decide.format(only=""), (orphan,))
+                conn.execute("UPDATE runs SET status = 'cancelled', completed_at = now(), lease_expires_at = NULL"
+                             " WHERE run_id = %s AND owner = %s AND status = 'running'", (orphan, owner))
+        return asked
+
+    def announced_decisions(self, run_id: str) -> set[str]:
+        """FR-197 (pre-review F4-1): the interruptions whose ApprovalDecided is on the run's stream."""
+        with _checkout(self._dsn) as conn:
+            rows = conn.execute("SELECT payload->>'interruption' FROM run_events WHERE run_id = %s"
+                                " AND event_type = 'ApprovalDecided'", (run_id,)).fetchall()
+        return {r[0] for r in rows if r[0]}
+
+    def run_workspace(self, run_id: str) -> tuple[str, str] | None:
+        """FR-199 (M57): the run's own workspace not yet removed, as (workspace_id, provider), or None."""
+        with _checkout(self._dsn) as conn:
+            row = conn.execute("SELECT workspace_id::text, provider FROM workspaces WHERE run_id = %s"
+                               " AND removed_at IS NULL AND scope <> 'plan' ORDER BY created_at DESC LIMIT 1",
+                               (run_id,)).fetchone()
+        return None if row is None else (row[0], row[1])
+
+    def paused_turn(self, run_id: str) -> dict[str, Any] | None:
+        """FR-197 (M57): the run's paused turn as recorded, with its results and calls decoded."""
+        with _checkout(self._dsn) as conn:
+            row = conn.execute(
+                "SELECT t.sequence_no, t.finished, t.prepared, t.started, ARRAY(SELECT i.interruption_id::text"
+                " FROM interruptions i WHERE i.run_id = t.run_id AND NOT EXISTS (SELECT 1 FROM interruption_decisions d"
+                " WHERE d.interruption_id = i.interruption_id) ORDER BY i.created_at, i.interruption_id)"
+                " FROM paused_turns t WHERE t.run_id = %s", (run_id,)).fetchone()
+        if row is None:
+            return None
+        sequence_no, finished, prepared, started, undecided = row
+        return {
+            "sequence_no": sequence_no,
+            "finished": {int(i): ToolResult(tool_call_id=r["tool_call_id"], content=r["content"],
+                                            provenance=_provenance_from_json(r["provenance"]),
+                                            is_error=r.get("is_error", False)) for i, r in finished.items()},
+            "prepared": {int(i): (ToolCall(id=p["call"]["id"], name=p["call"]["name"],
+                                           arguments=p["call"]["arguments"]), p["interruption_id"])
+                         for i, p in prepared.items()},
+            "started": [int(i) for i in started],
+            "undecided": [i for i in undecided
+                          if i in {p["interruption_id"] for p in prepared.values()}],
+        }
+
+    def spend_events(self, run_ids: list[str]) -> list[tuple[str, dict[str, Any]]]:
+        """FR-197 (M57): the ModelCalled and WorkspaceCommandEnded payloads of these runs, in order,
+        from which a resume rebuilds spend, usage and turns."""
+        with _checkout(self._dsn) as conn:
+            rows = conn.execute(
+                "SELECT run_id, event_type, payload FROM run_events WHERE run_id = ANY(%s::uuid[])"
+                " AND event_type IN ('ModelCalled', 'WorkspaceCommandEnded') ORDER BY run_id, sequence_no",
+                (list(run_ids),)).fetchall()
+        return [(str(r), t, p) for r, t, p in rows]
+
+    def children(self, run_id: str) -> list[tuple[str, str]]:
+        """FR-197 (M57): the run's descendants, for its spend and its delegation task count."""
+        with _checkout(self._dsn) as conn:
+            rows = conn.execute(
+                "WITH RECURSIVE tree AS (SELECT run_id, parent_run_id FROM runs WHERE parent_run_id = %s"
+                " UNION SELECT r.run_id, r.parent_run_id FROM runs r JOIN tree t ON r.parent_run_id = t.run_id)"
+                " SELECT run_id, parent_run_id FROM tree", (run_id,)).fetchall()
+        return [(str(r[0]), str(r[1])) for r in rows]
+
+    def paused_call_started(self, run_id: str, position: int, *, owner: str | None) -> None:
+        """FR-196 (M57): a prepared call of the run's paused turn has its slot and is about to
+        reach its step 6. An owned write (FR-191)."""
+        with _checkout(self._dsn) as conn:
+            with conn.transaction():
+                _owned(conn, run_id, owner)
+                conn.execute("UPDATE paused_turns SET started = started || to_jsonb(%s::int)"
+                             " WHERE run_id = %s AND NOT started @> to_jsonb(%s::int)", (position, run_id, position))
+
+    def paused_call_finished(self, run_id: str, position: int, result: ToolResult, *, owner: str | None) -> None:
+        """FR-196 (M57): a started call ended; its result moves from `started` to `finished`.
+        An owned write (FR-191)."""
+        with _checkout(self._dsn) as conn:
+            with conn.transaction():
+                _owned(conn, run_id, owner)
+                # `jsonb - int` drops an element by index, so the position is dropped by value.
+                conn.execute("UPDATE paused_turns SET started = (SELECT COALESCE(jsonb_agg(e), '[]'::jsonb)"
+                             " FROM jsonb_array_elements(started) e WHERE e <> to_jsonb(%s::int)),"
+                             " finished = jsonb_set(finished, ARRAY[%s::text], %s)"
+                             " WHERE run_id = %s",
+                             (position, str(position), Jsonb(_result_to_json(result)), run_id))
 
     def confirm(self, scope: RunScope, lease_seconds: float) -> None:
         """FR-191's check before acting: renews the run's lease while `scope.owner` still owns
@@ -2045,27 +2228,52 @@ class PostgresInterruptionStore:
         FR-192 (M55): its expiry is the database's now() plus its timeout (`expires_at` less
         `created_at`), so no process's clock decides it; the item is returned as stored. With
         `owner` it is an owned write of its run (FR-191)."""
+        item, decision = self._checked_pair(item, decision)
+        with _checkout(self._dsn) as conn:
+            with conn.transaction():
+                _owned(conn, item.run_id, owner)
+                return self._interruption_inserted(conn, item, decision)
+
+    def append_pause(self, items: Any, sequence_no: int, finished: dict[int, Any], prepared: dict[int, Any],
+                     *, owner: str | None = None) -> list[Any]:
+        """FR-196 (M57): a pause's interruptions, each with the standing decision covering it or
+        None, and its run's paused_turns row, in one transaction -- all recorded or none. Returns
+        the items as stored. `finished` maps a position to its ToolResult, `prepared` a position to
+        (post-hook ToolCall, interruption id or None). An owned write of the run (FR-191)."""
+        pairs = [self._checked_pair(item, decision) for item, decision in items]
+        if not pairs:
+            raise ValueError("a pause records at least one interruption")
+        with _checkout(self._dsn) as conn:
+            with conn.transaction():
+                _owned(conn, pairs[0][0].run_id, owner)
+                stored = [self._interruption_inserted(conn, item, decision) for item, decision in pairs]
+                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared)
+        return stored
+
+    @staticmethod
+    def _checked_pair(item: Any, decision: Any) -> tuple[Any, Any]:
         from .interruptions import InterruptionDecision, checked_interruption
 
         item = checked_interruption(item)
         if decision is not None and (not isinstance(decision, InterruptionDecision)
                                      or decision.interruption_id != item.interruption_id):
             raise ValueError("a decision recorded with an interruption must be that interruption's")
+        return item, decision
+
+    def _interruption_inserted(self, conn: Any, item: Any, decision: Any) -> Any:
+        """One interruption and its standing decision, if any, inside the caller's transaction."""
         timeout = (item.expires_at - item.created_at).total_seconds()
-        with _checkout(self._dsn) as conn:
-            with conn.transaction():
-                self._run_checked(conn, item.tenant_id, item.project_id, item.run_id, item.top_run_id)
-                _owned(conn, item.run_id, owner)
-                [expires_at] = conn.execute(
-                    "INSERT INTO interruptions (interruption_id, tenant_id, project_id, run_id, top_run_id, node_id,"
-                    " kind, tool_call_id, tool_name, agent_id, trigger, request, created_at, expires_at)"
-                    " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, clock_timestamp() + make_interval(secs => %s::float8))"
-                    " RETURNING expires_at",
-                    (item.interruption_id, item.tenant_id, item.project_id, item.run_id, item.top_run_id,
-                     item.node_id, item.kind.value, item.tool_call_id, item.tool_name, item.agent_id, item.trigger,
-                     Jsonb(item.request_payload), item.created_at, timeout)).fetchone()
-                if decision is not None:
-                    self._decision_inserted(conn, decision)
+        self._run_checked(conn, item.tenant_id, item.project_id, item.run_id, item.top_run_id)
+        [expires_at] = conn.execute(
+            "INSERT INTO interruptions (interruption_id, tenant_id, project_id, run_id, top_run_id, node_id,"
+            " kind, tool_call_id, tool_name, agent_id, trigger, request, created_at, expires_at)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, clock_timestamp() + make_interval(secs => %s::float8))"
+            " RETURNING expires_at",
+            (item.interruption_id, item.tenant_id, item.project_id, item.run_id, item.top_run_id,
+             item.node_id, item.kind.value, item.tool_call_id, item.tool_name, item.agent_id, item.trigger,
+             Jsonb(item.request_payload), item.created_at, timeout)).fetchone()
+        if decision is not None:
+            self._decision_inserted(conn, decision)
         return dataclasses.replace(item, expires_at=expires_at)
 
     def append_decision(self, decision: Any, *, owner: str | None = None) -> None:
@@ -2418,6 +2626,29 @@ class PostgresWorkspaceStore:
 
         return CommandRecord(str(row[0]), str(row[1]), row[2], row[3], str(row[4]), row[5], row[6], row[7], row[8],
                              row[9], row[10], row[11], row[12], row[13], row[14], row[15], row[16])
+
+    def resumable_runs(self, run_ids: list[str]) -> set[str]:
+        """FR-199 (M57): of these runs, those whose workspace no reaping may take: `running`, and paused
+        (a paused_turns row) or driven (a live lease whose holder's process is not provably dead: a
+        killed Runner's unlapsed lease spares nothing, as FR-151 reaps its workspace)."""
+        from .workspace.owner import is_dead
+
+        wanted = []
+        for run_id in run_ids:
+            try:
+                wanted.append(str(uuid.UUID(str(run_id))))
+            except ValueError:
+                continue
+        if not wanted:
+            return set()
+        with _checkout(self._dsn) as conn:
+            rows = conn.execute(
+                "SELECT r.run_id::text, EXISTS (SELECT 1 FROM paused_turns p WHERE p.run_id = r.run_id), r.owner"
+                " FROM runs r WHERE r.run_id = ANY(%s::uuid[]) AND r.status = 'running'"
+                " AND (EXISTS (SELECT 1 FROM paused_turns p WHERE p.run_id = r.run_id)"
+                " OR r.lease_expires_at > now())", (wanted,)).fetchall()
+        return {run_id for run_id, paused, owner in rows
+                if paused or not is_dead(str(owner or "").rsplit(":", 2)[0])}
 
     def record_workspace(self, record: Any) -> None:
         with _checkout(self._dsn) as conn, conn.transaction():

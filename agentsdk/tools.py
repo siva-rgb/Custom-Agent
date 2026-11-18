@@ -122,7 +122,9 @@ class ToolSpec:
     input_schema: dict[str, Any]
     risk_class: RiskClass = RiskClass.READ_ONLY
     read_only: bool = True
-    idempotent: bool = True
+    # FR-198 (M57, amends FR-4): not idempotent unless declared, so a call started before its
+    # run's process stopped is reported OutcomeUnknown on resume, never run again. Not hashed.
+    idempotent: bool = False
     # Stubbed to AUTO until ApprovalManager exists (Phase 4).
     approval_policy: ApprovalPolicy = ApprovalPolicy.AUTO
     # ponytail: one flat timeout per tool; per-call deadlines land with

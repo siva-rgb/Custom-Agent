@@ -69,6 +69,8 @@ _TRACKED = (
     # M56 (FR-195, NFR-55): claim leases. A released lease is deleted; a dead holder's stays
     # until its key is taken again, so a test that kills holders deletes its rows by key.
     ("claim_leases", "lock_key"),
+    # M57 (FR-196, NFR-55): paused turns, one per paused run, removed with its TOOL message.
+    ("paused_turns", "run_id"),
 )
 _RUN_TABLES = tuple(table for table, _ in _TRACKED)
 

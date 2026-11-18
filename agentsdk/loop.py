@@ -31,13 +31,13 @@ import asyncio
 import dataclasses
 import uuid
 from collections.abc import Callable, Sequence
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any
 
 from .context import ContextAssembler
-from .errors import ModelError, describe_exception
+from .errors import ModelError, RunLeaseLost, describe_exception
 from .events import EventSink, EventType
 from .executor import PreparedCall, ToolExecutor
 from .handle import RunControl
@@ -63,6 +63,12 @@ _UNFINISHED = {
     StopReason.MAX_TOKENS: "max_tokens",
     StopReason.CONTENT_FILTER: "content_filter",
 }
+
+
+# FR-199 (M57): what the model is told when a resumed run's workspace was lost.
+WORKSPACE_LOST = ("[agentsdk] This run was resumed in another process and its workspace was lost: a new, empty "
+                  "workspace has been started. Files written before the stop are gone; any workspace call of the "
+                  "paused turn failed with WorkspaceLost.")
 
 
 @dataclass
@@ -153,7 +159,14 @@ class AgentLoop:
         tools_refresh: Callable[[], Any] | None = None,
         owner: str | None = None,
         confirm: Callable[[], Any] | None = None,
+        paused_turns: Any | None = None,
     ) -> None:
+        # FR-196 (M57): for a top-level leased run, where its paused turn's calls are marked
+        # started and finished (`started(position)`, `finished(position, result)`, each an owned
+        # write through the run's control); None for every run that writes no paused turn.
+        self._paused_turns = paused_turns
+        self._pause_seq: int | None = None  # the sequence_no of the turn's assistant message
+        self._announced: set[str] = set()  # a resumed turn's decisions already on its stream (FR-197)
         # FR-191 (M55): the run's owner, for the interruptions and decisions it writes as the
         # run, and how it confirms its lease before acting on a decision; None off Postgres.
         self._owner = owner
@@ -185,6 +198,8 @@ class AgentLoop:
         # The run's cancellation state and progress (FR-50). A loop built without
         # one is never cancelled.
         self._control = control if control is not None else RunControl()
+        # FR-193: whether this turn has its paused_turns row lives on the control (`_paused`), which
+        # starts False and is not reset here: a resumed run's is True from resume() (round 1 F2).
         # FR-78 (M20): set when the run's ContextPolicy compacts. The artifact store is
         # where a compaction records what it replaced, under the agent's id.
         self._compactor = compactor
@@ -207,6 +222,16 @@ class AgentLoop:
         one, so a run off Postgres calls its interruption store exactly as before M55 (NFR-55)."""
         return {} if self._owner is None else {"owner": self._owner}
 
+    @property
+    def _paused(self) -> bool:
+        """FR-193 (M57): whether the turn has its paused_turns row, kept on the run's control so
+        aclose() can tell a paused run, which it detaches, from any other."""
+        return self._control.paused
+
+    @_paused.setter
+    def _paused(self, value: bool) -> None:
+        self._control.paused = value
+
     async def run(
         self,
         run_id: str,
@@ -216,6 +241,7 @@ class AgentLoop:
         instructions: str | None = None,
         model_settings: dict[str, Any] | None = None,
         principal_context: PrincipalContext | None = None,
+        resume: Any = None,
     ) -> LoopOutcome:
         # Store calls go to a worker thread (FR-20). SessionStore and
         # EventSink are synchronous protocols and stay that way: making them
@@ -238,10 +264,22 @@ class AgentLoop:
         meter = self._meter if self._meter is not None else RunMeter()
         control = self._control
         store = control.store
-        await store(self._sessions.append, run_id, Message(role=Role.USER, content=task))
+        if resume is None:
+            await store(self._sessions.append, run_id, Message(role=Role.USER, content=task))
+        else:
+            # FR-197 (M57): a resumed run first ends its paused turn, then continues from the turn
+            # after the last its events record.
+            control.turns = resume.turn
+            history = await store(self._sessions.history, run_id)
+            calls = next(m for m in reversed(history) if m.role is Role.ASSISTANT).tool_calls
+            results = await self._execute_tool_calls(run_id, calls, principal_context, resumed=resume)
+            await self._append_tool(run_id, results)
+            if getattr(resume, "workspace_lost", False):
+                # FR-199: the model's next turn is told, in a message the SDK writes.
+                await store(self._sessions.append, run_id, Message(role=Role.USER, content=WORKSPACE_LOST))
 
         re_asked = False
-        for turn in range(1, max_turns + 1):
+        for turn in range(1 if resume is None else resume.turn + 1, max_turns + 1):
             control.turns = turn
             control.checkpoint()
             if self._tools_refresh is not None:
@@ -345,7 +383,8 @@ class AgentLoop:
             if after.action is HookAction.MODIFY and after.replacement is not None:
                 response = after.replacement
 
-            await store(self._sessions.append, run_id, response.message)
+            # FR-196: the Postgres store returns the message's sequence_no, a paused turn's key.
+            self._pause_seq = await store(self._sessions.append, run_id, response.message)
 
             unfinished = _UNFINISHED.get(response.stop_reason)
             if unfinished is not None:
@@ -384,11 +423,7 @@ class AgentLoop:
             # asked to stop. They were not begun, so they get no results.
             control.checkpoint()
             results = await self._execute_tool_calls(run_id, response.tool_calls, principal_context)
-            await store(
-                self._sessions.append,
-                run_id,
-                Message(role=Role.TOOL, tool_results=tuple(results)),
-            )
+            await self._append_tool(run_id, results)
 
         return _outcome(meter, None, max_turns, exhausted_turns=True)
 
@@ -527,7 +562,8 @@ class AgentLoop:
         return None
 
     async def _execute_tool_calls(
-        self, run_id: str, tool_calls: Sequence[ToolCall], principal_context: PrincipalContext | None
+        self, run_id: str, tool_calls: Sequence[ToolCall], principal_context: PrincipalContext | None,
+        resumed: Any = None,
     ) -> list[ToolResult]:
         """One response's calls, batch by batch, with results in issue order (FR-44).
 
@@ -541,7 +577,11 @@ class AgentLoop:
         prepared: dict[int, PreparedCall] = {}
         approvals: dict[int, RunInterruption] = {}
         try:
-            batches = self._batches(list(enumerate(tool_calls)))
+            if resumed is not None:
+                await self._continue_paused(run_id, resumed, tool_calls, outcomes, prepared, approvals)
+                batches = []
+            else:
+                batches = self._batches(list(enumerate(tool_calls)))
             for position, batch in enumerate(batches):
                 await self._prepare_batch(batch, principal_context, outcomes, prepared, approvals)
                 if not any(index in approvals for index, _ in batch):
@@ -557,8 +597,8 @@ class AgentLoop:
                     for index, _ in later:
                         decision = decisions.get(index)
                         if decision is not None and decision.decision == "reject" and index not in outcomes:
-                            outcomes[index] = await self._executor.rejected(
-                                prepared[index], _rejection_text(decision), f"urn:agentsdk:decision:{decision.decision_id}")
+                            outcomes[index] = await self._finish(index, await self._executor.rejected(
+                                prepared[index], _rejection_text(decision), f"urn:agentsdk:decision:{decision.decision_id}"))
                     # FR-191 (M55): a decision may have been written for another owner, so the
                     # run confirms it still owns itself before each batch's step 6.
                     if self._confirm is not None and any(index not in outcomes for index, _ in later):
@@ -574,11 +614,7 @@ class AgentLoop:
                 for index, call in enumerate(tool_calls):
                     if index not in outcomes:
                         outcomes[index] = await self._executor.cancelled(prepared.get(index, call))
-                await self._control.store(
-                    self._sessions.append,
-                    run_id,
-                    Message(role=Role.TOOL, tool_results=tuple(_results(outcomes, len(tool_calls)))),
-                )
+                await self._append_tool(run_id, _results(outcomes, len(tool_calls)))
             except Exception:  # noqa: BLE001 - the cancellation, not a store failure, decides how the run ends
                 pass
             raise
@@ -661,12 +697,9 @@ class AgentLoop:
         control.checkpoint()
         if len(ready) == 1:
             index = ready[0]
-            outcomes[index] = await self._executor.run_prepared(prepared[index], self._tool_slot)
+            outcomes[index] = await self._run_one(index, prepared[index])
             return
-        tasks = {
-            index: asyncio.ensure_future(self._executor.run_prepared(prepared[index], self._tool_slot))
-            for index in ready
-        }
+        tasks = {index: asyncio.ensure_future(self._run_one(index, prepared[index])) for index in ready}
         try:
             await _wait_all_or_cancel(list(tasks.values()))
         finally:
@@ -674,12 +707,132 @@ class AgentLoop:
                 if task.done() and not task.cancelled() and task.exception() is None:
                     outcomes[index] = task.result()
 
+    async def _continue_paused(
+        self,
+        run_id: str,
+        resumed: Any,
+        tool_calls: Sequence[ToolCall],
+        outcomes: dict[int, ToolExecutionOutcome],
+        prepared: dict[int, PreparedCall],
+        approvals: dict[int, RunInterruption],
+    ) -> None:
+        """FR-197, FR-198 (M57): the rest of a paused turn whose process stopped. Its finished results
+        are kept in position; each prepared call is resolved again with no before_tool hook; one left
+        started is reported OutcomeUnknown unless its tool is idempotent, when it runs again; the
+        pending decisions are awaited as the turn's own wait awaits them; the rest run in issue order."""
+        control = self._control
+        paused = resumed.paused
+        self._pause_seq, self._paused = paused["sequence_no"], True
+        for index, result in paused["finished"].items():
+            outcomes[index] = Completed(result=result)
+        interruptions = self._interruptions()
+        for index, (call, interruption_id) in sorted(paused["prepared"].items()):
+            if index in outcomes:
+                continue
+            request = None
+            if interruption_id is not None:
+                view = await control.store(interruptions.interruption, resumed.tenant_id, resumed.project_id,
+                                           interruption_id)
+                approvals[index] = view.interruption
+                request = view.interruption.request_payload
+            item = await self._executor.resumed(call, interruption_id, request)
+            if isinstance(item, PreparedCall):
+                prepared[index] = item
+            else:
+                outcomes[index] = await self._finish(index, item)
+                waiting = approvals.pop(index, None)
+                if waiting is not None and waiting.interruption_id in resumed.pending:
+                    await self._cancel_approvals({index: waiting})  # pre-review F4-3: no call waits for it
+        lost = getattr(resumed, "workspace_lost", False)
+        if lost:
+            # FR-199 (M57): its workspace is gone, so each prepared call of a workspace tool, approved
+            # or not, fails WorkspaceLost; one still awaiting its decision is decided cancel.
+            from .workspace.tools import NAMES
+
+            started = set(paused["started"])
+            for index in sorted(prepared):
+                if index in started and not prepared[index].tool.spec.idempotent:
+                    continue  # pre-review F4-2: it may have run -- OutcomeUnknown, below
+                if index not in outcomes and prepared[index].tool.spec.name in NAMES:
+                    outcomes[index] = await self._finish(index, await self._executor.workspace_lost(prepared[index]))
+                    item = approvals.pop(index, None)
+                    if item is not None and item.interruption_id in resumed.pending:
+                        await self._cancel_approvals({index: item})
+        asked = set(getattr(resumed, "input_calls", ()))
+        for index in paused["started"]:
+            if index in outcomes or index not in prepared:
+                continue
+            if prepared[index].tool.spec.idempotent and prepared[index].issued.id not in asked:
+                continue  # FR-198: an idempotent tool's started call runs again, unless it asked for input
+            outcomes[index] = await self._executor.outcome_unknown(prepared[index])
+            approvals.pop(index, None)
+            await control.store(self._events.emit, EventType.TOOL_OUTCOME_UNKNOWN,
+                                {"tool_call_id": prepared[index].issued.id, "tool": prepared[index].tool.spec.name})
+            await self._finish(index, outcomes[index])  # after its event: a second resume repeats neither
+        self._announced = set(getattr(resumed, "announced", ()))  # pre-review F4-1
+        decisions = await self._approve(run_id, approvals, prepared, outcomes, recorded=True) if approvals else {}
+        for batch in self._batches(list(enumerate(tool_calls))):
+            for index, _ in batch:
+                decision = decisions.get(index)
+                if decision is not None and decision.decision == "reject" and index not in outcomes:
+                    outcomes[index] = await self._finish(index, await self._executor.rejected(
+                        prepared[index], _rejection_text(decision), f"urn:agentsdk:decision:{decision.decision_id}"))
+            if self._confirm is not None and any(index not in outcomes for index, _ in batch):
+                await self._confirm()
+            await self._run_ready(batch, outcomes, prepared)
+
+    async def _append_tool(self, run_id: str, results: Sequence[ToolResult]) -> None:
+        """FR-196, FR-193: a turn's TOOL message removes its paused_turns row in its own transaction,
+        so the paused flag is cleared first, and aclose() never detaches a run left without its row.
+        The loop's only TOOL message write (M57 round 1 F1: every site, the cancelled turn's too)."""
+        self._paused = False
+        await self._control.store(self._sessions.append, run_id, Message(role=Role.TOOL, tool_results=tuple(results)))
+
+    async def _finish(self, index: int, outcome: ToolExecutionOutcome) -> ToolExecutionOutcome:
+        """FR-196: an outcome decided without running -- rejected, failed re-resolution, workspace lost,
+        outcome unknown -- recorded finished while the turn is paused, so a later resume keeps it and
+        writes none of its events again (M57 round 1 F4). Not recorded, a resume decides it again."""
+        if self._paused:
+            try:
+                await self._control.store(self._paused_turns.finished, index, outcome.result)
+            except Exception:  # noqa: BLE001 - decided again on resume, as before
+                pass
+        return outcome
+
+    async def _run_one(self, index: int, prepared: PreparedCall) -> ToolExecutionOutcome:
+        """One call's steps 6 to 9. In a paused turn (FR-196) the call is marked started once it
+        has its slot and before step 6, and its result recorded as finished when it ends."""
+        if not self._paused:
+            return await self._executor.run_prepared(prepared, self._tool_slot)
+        marks = self._paused_turns
+
+        @asynccontextmanager
+        async def slot(name: str) -> Any:
+            async with (self._tool_slot(name) if self._tool_slot is not None else nullcontext()):
+                try:
+                    await self._control.store(marks.started, index)
+                except RunLeaseLost:
+                    # FR-191: taken over, so the call never starts and the run stops writing.
+                    raise asyncio.CancelledError() from None
+                # Any other failure leaves the call unmarked, so it is not run: the executor
+                # fails it before step 6, as it fails a slot it could not take.
+                yield
+
+        outcome = await self._executor.run_prepared(prepared, slot)
+        if prepared.state.ran:
+            try:
+                await self._control.store(marks.finished, index, outcome.result)
+            except Exception:  # noqa: BLE001 - left started: a resume reports it unknown (FR-198)
+                pass
+        return outcome
+
     async def _approve(
         self,
         run_id: str,
         approvals: dict[int, RunInterruption],
         prepared: dict[int, PreparedCall],
         outcomes: dict[int, ToolExecutionOutcome],
+        recorded: bool = False,
     ) -> dict[int, Any]:
         """FR-114: records the turn's interruptions, applies standing decisions to the ones
         the tool's policy flagged (P4-D15), and waits until every one is decided or has
@@ -703,7 +856,7 @@ class AgentLoop:
         if waits is not None:
             waits.register(ids, loop, event, run_id)
         try:
-            return await self._approved(run_id, store, event, approvals, prepared, outcomes)
+            return await self._approved(run_id, store, event, approvals, prepared, outcomes, recorded)
         finally:
             if waits is not None:
                 waits.unregister(ids)
@@ -716,6 +869,7 @@ class AgentLoop:
         approvals: dict[int, RunInterruption],
         prepared: dict[int, PreparedCall],
         outcomes: dict[int, ToolExecutionOutcome],
+        recorded: bool = False,
     ) -> dict[int, Any]:
         """_approve's body, run while the turn's interruptions are registered as waited on."""
         from datetime import datetime, timedelta, timezone
@@ -749,34 +903,61 @@ class AgentLoop:
                         message=row.message, standing_id=row.standing_id, decided_at=datetime.now(timezone.utc))
             return found
 
-        # Recorded in issue order. One a standing decision covers is recorded with that
-        # decision in one step, so it is never listed as pending (FR-114).
-        staged = {index: replace(approvals[index], created_at=now,
-                                 expires_at=now + timedelta(seconds=self._approval_timeout))
-                  for index in sorted(approvals)}
-        try:
-            covered = await standing_for(list(staged.values()))
-        except Exception:  # noqa: BLE001 - unread standing decisions: each call is asked instead
-            covered = {}
-        items: dict[int, RunInterruption] = {}
-        for index, item in staged.items():
-            standing = covered.get(item.interruption_id)
+        if recorded:
+            # FR-197 (M57): a resumed turn's interruptions, recorded before its process stopped.
+            items: dict[int, RunInterruption] = dict(approvals)
+        else:
+            # Recorded in issue order. One a standing decision covers is recorded with that
+            # decision in one step, so it is never listed as pending (FR-114).
+            staged = {index: replace(approvals[index], created_at=now,
+                                     expires_at=now + timedelta(seconds=self._approval_timeout))
+                      for index in sorted(approvals)}
             try:
-                # FR-192: the item as stored -- on Postgres its expiry the database's -- times the wait
-                # and is carried in ApprovalRequested; the store, by its own clock, says whether the
-                # interruption has expired. A store that returns nothing keeps the item asked.
-                item = await control.store(store.append_interruption, item, standing, **self._owned()) or item
-            except Exception as exc:  # noqa: BLE001 - not recorded, so it neither waits nor runs
-                control.checkpoint()  # FR-191: a run taken over stops rather than fail the call
-                outcomes[index] = await self._executor.check_failed(prepared[index], describe_exception(exc))
-                continue
-            items[index] = item
-            if standing is not None:
-                decided[index] = standing
-            else:
-                # Asked as soon as it is recorded (M30 review caveat 3): an approver who
-                # decides before the run first reads still finds it asked (FR-114).
-                await self._emit_approval(EventType.APPROVAL_REQUESTED, _requested(item), item.node_id)
+                covered = await standing_for(list(staged.values()))
+            except Exception:  # noqa: BLE001 - unread standing decisions: each call is asked instead
+                covered = {}
+            items: dict[int, RunInterruption] = {}
+            paused: dict[int, RunInterruption] = {}
+            if self._paused_turns is not None and self._pause_seq is not None:
+                # FR-196 (M57): the pause's interruptions and its paused turn in one transaction. If it
+                # fails, every call awaiting approval fails and nothing of the pause is kept (NFR-30).
+                try:
+                    stored = await control.store(
+                        store.append_pause, [(item, covered.get(item.interruption_id)) for item in staged.values()],
+                        self._pause_seq, {index: outcome.result for index, outcome in outcomes.items()},
+                        {index: (call.tool_call, staged[index].interruption_id if index in staged else None)
+                         for index, call in prepared.items() if index not in outcomes},
+                        **self._owned())
+                except Exception as exc:  # noqa: BLE001 - not recorded, so none waits or runs
+                    control.checkpoint()  # FR-191: a run taken over stops rather than fail the calls
+                    for index in staged:
+                        outcomes[index] = await self._executor.check_failed(prepared[index], describe_exception(exc))
+                else:
+                    self._paused = True
+                    paused = dict(zip(staged, stored))
+            for index, item in staged.items():
+                standing = covered.get(item.interruption_id)
+                if self._paused_turns is not None and self._pause_seq is not None:
+                    if index not in paused:
+                        continue
+                    item = paused[index]
+                else:
+                    try:
+                        # FR-192: the item as stored -- on Postgres its expiry the database's -- times the wait
+                        # and is carried in ApprovalRequested; the store, by its own clock, says whether the
+                        # interruption has expired. A store that returns nothing keeps the item asked.
+                        item = await control.store(store.append_interruption, item, standing, **self._owned()) or item
+                    except Exception as exc:  # noqa: BLE001 - not recorded, so it neither waits nor runs
+                        control.checkpoint()  # FR-191: a run taken over stops rather than fail the call
+                        outcomes[index] = await self._executor.check_failed(prepared[index], describe_exception(exc))
+                        continue
+                items[index] = item
+                if standing is not None:
+                    decided[index] = standing
+                else:
+                    # Asked as soon as it is recorded (M30 review caveat 3): an approver who
+                    # decides before the run first reads still finds it asked (FR-114).
+                    await self._emit_approval(EventType.APPROVAL_REQUESTED, _requested(item), item.node_id)
         approvals.clear()
         approvals.update(items)
         if not items:
@@ -835,6 +1016,8 @@ class AgentLoop:
             except asyncio.TimeoutError:
                 pass
         for index in sorted(decided):
+            if recorded and items[index].interruption_id in self._announced:
+                continue  # pre-review F4-1: announced before the run's process stopped
             await self._emit_approval(EventType.APPROVAL_DECIDED, _decided(items[index], decided[index]),
                                       items[index].node_id)
         return decided

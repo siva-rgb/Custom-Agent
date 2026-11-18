@@ -71,6 +71,21 @@ class RunControl:
         # FR-191: the run's owner on Postgres, for writes made as the run outside the loop (MCP).
         self.owner: str | None = None
         self.lost_to: object = None
+        # FR-193 (M57): the run's turn has its paused_turns row (set by the loop), and whether
+        # aclose() detached it: from then on nothing is written, and the run ends RunDetached.
+        self.paused = False
+        self.detached = False
+        self.run_id: str | None = None
+
+    def detach(self) -> None:
+        """FR-193: aclose() stops a paused durable run, from any thread, as lose() does, and every
+        write after it is suppressed: the run stays `running` and resumable once its lease lapses."""
+        if self.requested or self.lease_lost or self.terminal or (self.task is not None and self.task.done()):
+            return  # pre-review F2-1: a cancel under way stays a cancel
+        self.detached = True
+        self.lose(None)
+        if not self.lease_lost:  # pre-review N3: its terminal event came first; it ends as it was ending
+            self.detached = False
 
     def lose(self, owner: object = None) -> None:
         """FR-191: the run was taken over. A silent stop: its work is cancelled, from any
@@ -147,6 +162,11 @@ class RunControl:
         arrives meanwhile is absorbed until it finishes, and the run -- which the
         request has already marked -- stops at its next checkpoint instead.
         """
+        if self.detached:
+            # FR-193: a detached run writes nothing more; a write already begun is not recalled.
+            from .errors import RunLeaseLost
+
+            raise RunLeaseLost(self.run_id or "", None)
         future = asyncio.ensure_future(asyncio.to_thread(function, *args, **kwargs))
         absorbed = 0
         try:
@@ -304,6 +324,7 @@ class RunHandle:
         self._events: dict[int, RunEvent] = {}
         self._waiters: list[asyncio.Future[None]] = []
         self._ended = False
+        self._resumed = False  # FR-197: set by Runner.resume, whose stream starts at RunResumed
 
     def events(self) -> AsyncIterator[RunEvent]:
         """Every event of the run in sequence_no order, from its first, whenever this is
@@ -313,9 +334,13 @@ class RunHandle:
         return self._stream()
 
     async def _stream(self) -> AsyncIterator[RunEvent]:
-        number = 1
+        # A resumed run's handle (FR-197) starts at RunResumed, whose sequence number continues the
+        # run's, so it begins at the first event it holds; every other handle at 1.
+        number = None if self._resumed else 1
         while True:
-            event = self._events.get(number)
+            if number is None and self._events:
+                number = min(self._events)
+            event = None if number is None else self._events.get(number)
             if event is not None:
                 number += 1
                 yield event

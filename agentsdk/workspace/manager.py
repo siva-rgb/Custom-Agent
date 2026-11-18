@@ -391,6 +391,50 @@ class RunWorkspace:
             raise _not_ready()
         return await through(creating)
 
+    async def reattach(self, workspace_id: str) -> bool:
+        """FR-199 (M57): a resumed run's workspace, found by its `agentsdk.workspace` label, adopted
+        into this Runner's workspaces with a slot of its own, so its end, aclose() and the reaping
+        rule cover it; an egress workspace's proxy is started again and its records continue. False
+        when the provider no longer has it, or cannot start it again: the run's next need creates
+        a fresh one from its spec."""
+        space, provider = self._space, self._manager.provider
+        self._manager.refuse_if_closed()
+        try:
+            found = [h for h in await asyncio.wait_for(provider.list_owned({"agentsdk.workspace": workspace_id}),
+                                                       _REMOVE_SECONDS)
+                     if h.labels.get("agentsdk.workspace") == workspace_id]
+        except Exception:  # noqa: BLE001 - what cannot be listed cannot be adopted
+            return False
+        if not found:
+            return False
+        handle = found[0]
+        handle = WorkspaceHandle(workspace_id=handle.workspace_id, spec=self.spec, labels=handle.labels)
+        try:
+            async with asyncio.timeout(SETUP_SECONDS):  # pre-review F5-1: bounded, as ensure() is
+                took = await self._manager.slots.take(self._waiting, space)
+        except TimeoutError:
+            raise _not_ready() from None
+        if not took:
+            return False
+        space.slot = True
+        try:
+            await asyncio.wait_for(provider.start_egress(handle), SETUP_SECONDS)
+        except Exception:  # noqa: BLE001 - its proxy cannot run again: it is lost to this run
+            space.slot = False
+            self._manager.slots.give()
+            return False
+        self._manager.spaces.add(space)
+        self.handle = handle
+        self._stale = True  # its size is read before its first use here
+        watch = getattr(provider, "watch_egress", None)
+        if self.spec.egress and watch is not None:
+            if space.owner is None:
+                space.owner = self._binding
+            space.reports = asyncio.Queue()
+            space.recorder = asyncio.ensure_future(self._manager.book(space, handle))
+            watch(handle, _arrival(self._manager, space, handle))
+        return True
+
     async def _waiting(self, held: int) -> None:
         with contextlib.suppress(Exception):
             await self._emit(EventType.WORKSPACE_WAITING, {"limit": self._manager.slots.limit, "held": held})
@@ -713,7 +757,10 @@ class WorkspaceManager:
         self._runs: Callable[[], WorkspaceManager | None] | None = None  # a server side's Runner manager
         # FR-168 (M46): each snapshot this manager took and has not removed, with its tenancy and
         # whether its workspace was kept, which decides whether aclose() keeps it (DECISION-bafa7be8).
-        self.snapshots: dict[str, tuple[str, str, bool]] = {}
+        # FR-193 (M57): and the workspace each is of, so a detached run's snapshots are kept.
+        self.snapshots: dict[str, tuple[str, str, bool, str]] = {}
+        # FR-193: the workspaces of runs aclose() detached, which its closing sweep leaves alone.
+        self.spared: set[str] = set()
 
     def for_servers(self) -> WorkspaceManager:
         """FR-165: the manager a sandboxed server's engine is given -- this one's provider, store,
@@ -1030,6 +1077,31 @@ class WorkspaceManager:
             return
         space.booking.release()
 
+    async def spare(self, run_id: str, *, stop_egress: bool = True, keep: bool = True) -> None:
+        """FR-193 (M57): a run aclose() detached keeps its workspaces, their volumes and their
+        snapshots, for its resume. Each is forgotten without removal, freeing its slot; an egress
+        workspace's proxy and network go through the provider's `stop_egress`, to be started again
+        on reattachment (FR-199). Nothing is recorded: the run writes nothing once detached."""
+        for space in [s for s in self.spaces if s.run_id == str(run_id)]:
+            if _under_way(space.creating):
+                with contextlib.suppress(BaseException):
+                    await asyncio.shield(space.creating)
+            self.spaces.discard(space)
+            if space.slot:
+                space.slot = False
+                self.slots.give()
+            space.stop_booking = True
+            if space.reports is not None:
+                space.reports.put_nowait(_STOP)  # pre-review (Sonnet F5): its recorder ends now
+            handle = space.handle
+            if handle is None or space.removed:
+                continue
+            if keep:  # a detached run's; a taken-over one's is left to the sweep's rule below
+                self.spared.add(handle.workspace_id)
+            if handle.spec.egress and stop_egress:
+                with contextlib.suppress(Exception):  # what it leaves is the reattachment's to start again
+                    await asyncio.wait_for(self.provider.stop_egress(handle), _REMOVE_SECONDS)
+
     def forget(self, run_id: str) -> None:
         """The run is no longer under way: the Runner's own check now names it ended."""
         self._ended.discard(str(run_id))
@@ -1168,7 +1240,7 @@ class WorkspaceManager:
             try:
                 await asyncio.wait_for(self.provider.remove_snapshot(snapshot_id), _REMOVE_SECONDS)
             except Exception:  # noqa: BLE001 - kept in sight, so aclose() tries again (M46 pre-review F6)
-                self.snapshots[snapshot_id] = (space.tenant_id, space.project_id, False)
+                self.snapshots[snapshot_id] = (space.tenant_id, space.project_id, False, handle.workspace_id)
             if writing is not None:
                 # A write that lands after its caller gave up -- cancelled, or past its bound -- is
                 # followed by its removal record, as a server workspace's is (M46 pre-review F3).
@@ -1176,7 +1248,7 @@ class WorkspaceManager:
             if isinstance(exc, (WorkspaceRefused, WorkspaceUnavailable)) or not isinstance(exc, Exception):
                 raise
             raise WorkspaceUnavailable(f"the snapshot could not be taken or recorded: {type(exc).__name__}") from None
-        self.snapshots[snapshot_id] = (space.tenant_id, space.project_id, space.spec.keep)
+        self.snapshots[snapshot_id] = (space.tenant_id, space.project_id, space.spec.keep, handle.workspace_id)
         return SnapshotRef(snapshot_id=snapshot_id, workspace_id=handle.workspace_id, tenant_id=space.tenant_id,
                            project_id=space.project_id, size_bytes=taken.size_bytes)
 
@@ -1276,6 +1348,7 @@ class WorkspaceManager:
         included, recorded `aclose`; none is created after. A creation under way is finished,
         then removed. Never raises but for its caller's cancellation."""
         self._closed = True
+        ours = {space.handle.workspace_id for space in self.spaces if space.handle is not None}
         for space in list(self.spaces):
             with contextlib.suppress(Exception):
                 await self.finish(space, "aclose", None, None)
@@ -1284,8 +1357,8 @@ class WorkspaceManager:
         # A removal refused while a restore reads the snapshot is tried again within the bound; one
         # still refused is left to reaping (DECISION-f15a2771).
         deadline = time.monotonic() + _REMOVE_SECONDS
-        for snapshot_id, (tenant_id, project_id, kept) in list(self.snapshots.items()):
-            while not kept:
+        for snapshot_id, (tenant_id, project_id, kept, workspace_id) in list(self.snapshots.items()):
+            while not kept and workspace_id not in self.spared:
                 try:
                     await self._remove_snapshot(snapshot_id, tenant_id, project_id, "aclose")
                     break
@@ -1308,7 +1381,19 @@ class WorkspaceManager:
             left = await self.provider.list_owned({"agentsdk.runner": self.runner_id})
         except Exception:  # noqa: BLE001 - what the provider cannot list is reaped once this process is gone
             return
+        # A run another Runner drives now -- taken over, its workspace adopted -- keeps it, as reaping
+        # keeps it (FR-199); an orphan the resume ended is removed. A store that cannot answer keeps
+        # every run's (fail closed).
+        runs = [h.labels.get("agentsdk.run") for h in left if h.labels.get("agentsdk.run")]
+        finder = getattr(self.store(), "resumable_runs", None)
+        try:
+            driven = set() if finder is None or not runs else await asyncio.to_thread(finder, runs)
+        except Exception:  # noqa: BLE001
+            driven = set(runs)
         for handle in left:
+            if handle.workspace_id in self.spared or (handle.workspace_id not in ours
+                                                      and handle.labels.get("agentsdk.run") in driven):
+                continue  # FR-193: a detached run's, kept for its resume; or one another Runner drives
             try:
                 await asyncio.wait_for(self.provider.remove(handle), _REMOVE_SECONDS)
             except Exception:  # noqa: BLE001
@@ -1333,12 +1418,22 @@ class WorkspaceManager:
 
     async def _reap(self) -> None:
         handles = await self.provider.list_owned({})
+        # FR-199 (M57): a workspace whose run is paused, or driven again by a resume, is not reaped,
+        # nor its snapshots, as this Runner's store reads it. A store that cannot answer spares them
+        # all this time: what is kept is reaped later, what is removed is gone (fail closed).
+        runs = [h.labels.get("agentsdk.run") for h in handles if h.labels.get("agentsdk.run")]
+        finder = getattr(self.store(), "resumable_runs", None)
+        try:
+            spared_runs = set() if finder is None or not runs else await asyncio.to_thread(finder, runs)
+        except Exception:  # noqa: BLE001
+            spared_runs = set(runs)
+        spared = {h.workspace_id for h in handles if h.labels.get("agentsdk.run") in spared_runs}
         for handle in handles:
             # Each in isolation: one workspace that cannot be judged or removed is left for the
             # next Runner that reaps, and never stops the rest (M41 pre-review).
             try:
                 owner = handle.labels.get("agentsdk.owner")
-                if not owner or not await asyncio.to_thread(is_dead, owner):
+                if not owner or handle.workspace_id in spared or not await asyncio.to_thread(is_dead, owner):
                     continue
                 await asyncio.wait_for(self.provider.remove(handle), _REMOVE_SECONDS)
             except Exception:  # noqa: BLE001
@@ -1350,7 +1445,7 @@ class WorkspaceManager:
         for taken in (await listing({}) if listing is not None else []):
             try:
                 owner = taken.labels.get("agentsdk.owner")
-                if not owner or not await asyncio.to_thread(is_dead, owner):
+                if not owner or taken.labels.get("agentsdk.of") in spared or not await asyncio.to_thread(is_dead, owner):
                     continue
                 await self._remove_snapshot(taken.snapshot_id, taken.labels.get("agentsdk.tenant"),
                                             taken.labels.get("agentsdk.project"), "reaped")

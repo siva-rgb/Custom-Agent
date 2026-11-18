@@ -245,7 +245,9 @@ async def test_a_hostile_listing_is_skipped_and_recorded():
 @pytest.mark.parametrize("store", STORES)
 @pytest.mark.parametrize("kind", ["modern", "legacy"])
 async def test_each_kind_of_result_reaches_the_model_untrusted(store, kind):
-    runner = runner_for([server(kind, call_timeout=1)], store)
+    # 3 s, under slow's 5: the modern fixture's failure renders a rich traceback in the server,
+    # measured at 0.6 to 0.9 s on this host (M57 gate), which 1 s raced.
+    runner = runner_for([server(kind, call_timeout=3)], store)
     async with runner:
         result = await run(runner, agent(f"{kind}__*"), [
             [["%s__echo" % kind, {"text": "hello"}]],
@@ -1187,6 +1189,8 @@ def test_every_wait_in_the_mcp_module_names_its_bound():
     waits_on_nothing = {
         # M55 (FR-191, pre-review B1): a live run's control, looked up in the Runner's dict.
         "runner._live.get",
+        # M57 (FR-193, pre-review F1-1): a detached run's refusal, an exception constructed.
+        "RunLeaseLost",
         # M45: a sandboxed server's files checked (a pure check), its spec's record (a dict), the servers' view.
         "server_files", "self.workspace.record", "self.servers.items",
         # M45 round 3: the engine's server-side manager, built from the Runner's (DECISION-8e21d1ff).

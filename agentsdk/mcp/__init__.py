@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..catalog import (ToolVersion, changed_parts, checked_hash, entry_hash, prompt_entry, template_entry,
                        tool_entry, tool_hash)
-from ..errors import ToolBlocked, ToolExecutionError
+from ..errors import RunLeaseLost, ToolBlocked, ToolExecutionError
 from ..events import EventType
 from ..primitives import ContentProvenance, InstructionAuthority, Origin, TaintFlag, TrustZone, unstorable_reason
 from ..workspace import SERVER_CLOSE_SECONDS, SERVER_START_SECONDS, server_files
@@ -1775,6 +1775,9 @@ def _as_run(runner: Any, run_id: Any) -> tuple[Any, dict[str, Any]]:
     empty off Postgres, so such a run calls its store exactly as before (NFR-55)."""
     live = runner._live.get(str(run_id))
     control = None if live is None else live[1]
+    if control is not None and control.detached:
+        # FR-193 (pre-review F1-1): a detached run writes nothing, its input requests included.
+        raise RunLeaseLost(str(run_id), None)
     owner = None if control is None else control.owner
     return control, ({} if owner is None else {"owner": owner})
 

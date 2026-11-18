@@ -14,7 +14,9 @@ result or cancels it. `Runner.run()` is a run started that way and awaited.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
+import time
 from datetime import datetime
 from decimal import Decimal
 from functools import partial
@@ -27,7 +29,7 @@ from enum import Enum
 from .compaction import ContextCompactor
 from .context import ContextAssembler
 from .context_policy import ContextPolicy
-from .errors import RunLeaseLost, UnknownMcpServer, UnpricedModel, WorkspaceUnavailable, describe_exception
+from .errors import RunDetached, RunLeaseLost, UnknownMcpServer, UnpricedModel, WorkspaceUnavailable, describe_exception
 from .events import EventSink, EventType, InMemoryEventSink, RunEvent
 from .executor import ToolExecutor
 from .handle import PublishingSink, RunControl, RunHandle, RunState, StoredEmit, through
@@ -213,6 +215,25 @@ class AgentSpec:
         if self.permission_policy is not None:
             return self.permission_policy
         return AllowlistPermissionChecker(set(self.tool_profile))
+
+
+# FR-193 (M57): how long aclose() waits for the runs it detached to end -- a command killed within
+# its own bound, a store write already begun -- before it goes on with the rest of its closing.
+_DETACH_SECONDS = 30.0
+
+
+async def _ended(controls: list[RunControl], seconds: float) -> None:
+    """FR-193: waits, within `seconds`, for each run's task to end, whichever loop it is on."""
+    deadline = time.monotonic() + seconds
+    for control in controls:
+        task = control.task
+        if task is None:
+            continue
+        if task.get_loop() is asyncio.get_running_loop():
+            await asyncio.wait({task}, timeout=max(0.0, deadline - time.monotonic()))
+        else:
+            while not task.done() and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)  # ponytail: polled, as a task on another loop cannot be awaited
 
 
 def _delegates(spec: AgentSpec) -> bool:
@@ -456,6 +477,8 @@ class _OpenedRun:
     meter: RunMeter
     # The provider name the model client declares, read once per run (FR-57).
     provider_name: str | None = None
+    # FR-197 (M57): for a resumed run, what its resume rebuilt (_Resumed); None for a new run.
+    resume: Any = None
 
 
 def _run_timing(control: RunControl) -> dict[str, Any]:
@@ -1030,7 +1053,22 @@ class Runner:
         ending their servers and the servers' children; none opens after (NFR-39). FR-151 (M41):
         kills every command and removes every workspace this Runner created, kept ones included;
         none is created after (NFR-44). FR-191 (M55): its lease renewer ends once no run of it
-        lives; a run still under way keeps its lease until it ends."""
+        lives; a run still under way keeps its lease until it ends. FR-193 (M57): a leased run whose
+        turn has its paused_turns row is detached first, writing nothing, its workspace and snapshots
+        kept; its result raises RunDetached, and it is resumable once its lease lapses."""
+        detached = [(run_id, control) for run_id, (_, control, _) in list(self._live.items())
+                    if control.paused and control.owner is not None and not control.terminal]
+        for run_id, control in detached:
+            control.detach()
+            if control.detached and self._renewer is not None:
+                self._renewer.release(run_id)  # pre-review F2-3: its lease lapses, however long it takes to end
+        detached = [(run_id, control) for run_id, control in detached if control.detached]
+        await _ended([control for _, control in detached], _DETACH_SECONDS)
+        if self._workspaces is not None:
+            for run_id, _ in detached:
+                self._workspace_runs.pop(run_id, None)
+                with contextlib.suppress(Exception):
+                    await self._workspaces.spare(run_id)
         try:
             if self._mcp is not None:
                 await self._mcp.aclose()
@@ -1107,6 +1145,214 @@ class Runner:
         control.task.add_done_callback(handle._finished)
         return handle
 
+    def _manifest(self, spec: AgentSpec, config: RunConfig, sent: Any, recorded_model: str | None,
+                  client_key: str, max_output_tokens: int | None, reasoning_effort: Any,
+                  limits: SchedulerLimits) -> dict[str, Any]:
+        """FR-11: the run's manifest, as written at its start and, on resume, compared (FR-197)."""
+        budget_record = self._budget_record(config.budget_lease, recorded_model)
+        if _delegates(spec) and "budget_policy" in budget_record:
+            # FR-184: named only on a run that delegates, so every other manifest is as it was (NFR-53).
+            policy = config.budget_lease.governor.policy
+            budget_record["budget_policy"]["delegation_fraction"] = _decimal_text(policy.delegation_fraction)
+        return build_manifest(
+            sdk_version=__version__,
+            agent_spec_id=spec.id,
+            instructions=spec.instructions,
+            tool_profile=spec.tool_profile,
+            tool_spec_hashes=[s.schema_hash() for s in self._registry.specs()],
+            tools_sent=[{"name": s.name, "schema_hash": s.schema_hash()} for s in sent],
+            gate_policy=None if config.gate_policy is None else config.gate_policy.to_json(),
+            approval_timeout=float(config.approval_timeout),
+            mcp_servers=[] if self._mcp is None else self._mcp.records(),
+            workspace=None if spec.workspace is None else {
+                "provider": None if self._workspaces is None else self._workspaces.provider.name,
+                **spec.workspace.record()},
+            model_id=recorded_model or "unspecified",
+            **self._model_versions(recorded_model, client_key),
+            policy_version=type(spec.checker()).__name__,
+            max_output_tokens=max_output_tokens,
+            reasoning_effort=reasoning_effort.value if reasoning_effort is not None else None,
+            pricing=self._pricing_record(recorded_model),
+            scheduler_limits=limits.to_json(),
+            preset=_recorded_preset(spec.preset, spec.instructions),
+            role_turns=config.role_turns,
+            **budget_record,
+        )
+
+    def _sent_specs(self, spec: AgentSpec, config: RunConfig) -> list[Any]:
+        """FR-197 (M57): the specs of the non-MCP tools a run of `spec` is sent, as _run builds its
+        registry, built without a workspace or pool: a resume compares them before it writes."""
+        policy = config.context_policy
+        registry = self._registry if policy is None else policy.visible(self._registry, spec.tool_profile)
+        sent = list(registry.specs())
+        if spec.workspace is not None and self._workspaces is not None:
+            from .workspace.tools import NAMES, workspace_tools
+
+            sent += [t.spec for t in workspace_tools(None, spec.workspace,
+                                                      [n for n in NAMES if n in spec.tool_profile])]
+            if _delegates(spec):
+                from .delegation import delegate_tool
+
+                sent.append(delegate_tool(spec.delegate, None, None, config.principal_context).spec)
+        return sent
+
+    async def resume(self, run_id: str, spec: AgentSpec, config: RunConfig) -> RunHandle:
+        """FR-197 (M57): resumes a top-level run paused on tool approval whose process stopped, with
+        the same spec and configuration, and returns its handle. Refused RunNotResumable, naming
+        why, before any row is written; then claimed, by one statement, with any descendants still
+        running (P6-D18). The run continues its paused turn: the pending decisions awaited, the
+        prepared calls run in issue order, no before_tool hook run again (FR-198 for started calls)."""
+        from .errors import RunNotResumable
+
+        if not self._leased():
+            raise RunNotResumable("in-memory store")
+        run_id = str(run_id)
+        config = self._budgeted(config)
+        opened = self._open(spec, config, run_id=run_id)
+        runs = self._persistence.runs
+        state = await asyncio.to_thread(runs.resume_state, run_id, config.tenant_id, config.project_id)
+        if state is None:
+            raise RunNotResumable("unknown")
+        if run_id in self._live:
+            # Pre-review F3-3: this Runner drives it still. After the tenancy read, so another
+            # tenancy's run is `unknown` (FR-197, NFR-58; round 1 F3).
+            raise RunNotResumable("live lease")
+        if state["status"] != "running":
+            raise RunNotResumable("ended")
+        if state["parent_run_id"] is not None:
+            raise RunNotResumable("child")
+        if state["plan"]:
+            raise RunNotResumable("plan")
+        stored = state["manifest"]
+        if set(stored.get("budget_reservations") or {}) - {SINGLE_RUN}:
+            raise RunNotResumable("budget_lease")
+        if not state["paused"]:
+            raise RunNotResumable("not paused")
+        if state["lease_live"]:
+            raise RunNotResumable("live lease")
+        mismatch = self._resume_mismatch(spec, config, opened, stored, state)
+        if mismatch is not None:
+            raise RunNotResumable(f"mismatch: {mismatch}")
+        claimed = await asyncio.to_thread(runs.claim, run_id, config.tenant_id, config.project_id,
+                                          opened.scope.owner, self._lease_seconds)
+        if claimed is None:
+            raise RunNotResumable("claimed")
+        previous_owner, orphans = claimed
+        # Held from the claim, so the lease it took is renewed while the run is rebuilt.
+        control = RunControl()
+        self._lease_renewer().hold(run_id, opened.scope.owner, control.lose)
+        try:
+            opened = replace(opened, resume=await asyncio.to_thread(
+                self._rebuilt, run_id, config, opened, previous_owner, orphans))
+        except BaseException:
+            self._lease_renewer().release(run_id)
+            raise
+        loop = asyncio.get_running_loop()
+        control.loop = loop
+        handle = RunHandle(run_id, control, opened.meter, runner=self,
+                           tenant_id=config.tenant_id, project_id=config.project_id)
+        events = PublishingSink(opened.events, handle._publish, loop)
+        from .claimlock import unbound_context
+
+        handle._resumed = True  # its stream starts at RunResumed, numbered on from the run's events
+        # Pre-review (Sonnet F3): in its paused turn, and its owner's, from the start, so aclose()
+        # before its task has begun detaches it.
+        control.paused, control.owner = True, opened.scope.owner
+        self._live[run_id] = (events, control, config)  # aclose() sees it before its task begins
+        control.task = loop.create_task(self._drive(spec, "", config, opened, events, control),
+                                        context=unbound_context())
+        control.task.add_done_callback(handle._finished)
+        return handle
+
+    def _resume_mismatch(self, spec: AgentSpec, config: RunConfig, opened: _OpenedRun,
+                         stored: dict[str, Any], state: dict[str, Any]) -> str | None:
+        """FR-197: the first field in which a resume differs from the run's manifest or row, or None."""
+        import json
+
+        def plain(value: Any) -> Any:
+            return json.loads(json.dumps(value, default=str, sort_keys=True))
+
+        expected = self._manifest(spec, config, self._sent_specs(spec, config), opened.recorded_model,
+                                  opened.client_key, opened.max_output_tokens, opened.reasoning_effort,
+                                  self._limits_for(config))
+
+        def non_mcp(entries: Any) -> Any:
+            # MCP tools are compared through mcp_servers and, per approved call, its tool_hash (NFR-36).
+            return sorted((e for e in entries or () if "__" not in e["name"]), key=lambda e: e["name"])
+
+        for name in ("agent_spec_hash", "instructions_hash", "model_id", "tools_sent", "workspace", "budget_policy",
+                     "gate_policy", "mcp_servers", "max_output_tokens", "reasoning_effort", "scheduler_limits",
+                     "approval_timeout", "role_turns"):
+            mine, theirs = expected.get(name), stored.get(name)
+            if name == "tools_sent":
+                mine, theirs = non_mcp(mine), non_mcp(theirs)
+            elif name == "approval_timeout":
+                mine, theirs = float(mine), None if theirs is None else float(theirs)
+            if plain(mine) != plain(theirs):
+                return name
+        if config.max_turns != state["max_turns"]:
+            return "max_turns"
+        principal = None if config.principal_context is None else config.principal_context.to_json()
+        if plain(principal) != plain(state["principal_context"]):
+            return "principal_context"
+        return None
+
+    def _rebuilt(self, run_id: str, config: RunConfig, opened: _OpenedRun, previous_owner: str | None,
+                 orphans: list[str]) -> Any:
+        """FR-197: on a worker thread -- the run's spend, usage and turns from its events and its
+        descendants', charged to its rebuilt budget; and its paused turn. First its orphans end
+        `cancelled` and its own input requests still pending are decided `cancel` (FR-198), as its
+        owner; then its workspace record is read for reattachment (FR-199)."""
+        from types import SimpleNamespace
+
+        runs = self._persistence.runs
+        input_calls = runs.settle_resumed(run_id, orphans, opened.scope.owner)
+        tree = runs.children(run_id)
+        descendants = [child for child, _ in tree]
+        turn = 0
+        for owner_run, event_type, payload in runs.spend_events([run_id, *descendants]):
+            cost = payload.get("cost_usd")
+            cost = None if cost is None else Decimal(cost)
+            # The run's own usage and cost, as a run that never stopped reports them; its children's
+            # stay on their own rows, and are charged to its rebuilt budget alone (DECISION-23552895).
+            own = owner_run == run_id
+            if event_type == "ModelCalled":
+                usage = Usage(**payload.get("usage") or {})
+                if own:
+                    opened.meter.record(usage, cost)
+                if config.budget_lease is not None:
+                    config.budget_lease.charge(usage, cost)
+                if own and payload.get("turn") is not None:
+                    turn = max(turn, int(payload["turn"]))
+            elif cost is not None:  # WorkspaceCommandEnded with a priced command
+                if own:
+                    opened.meter.record(Usage(), cost)
+                if config.budget_lease is not None:
+                    config.budget_lease.charge(None, cost)
+        paused = runs.paused_turn(run_id)
+        pending = paused["undecided"]
+        workspace = runs.run_workspace(run_id)
+        announced = runs.announced_decisions(run_id)
+        return SimpleNamespace(turn=turn, paused=paused, previous_owner=previous_owner, orphans=orphans,
+                               pending=pending, children=len(descendants), tenant_id=config.tenant_id,
+                               project_id=config.project_id, input_calls=input_calls,
+                               tasks=sum(1 for _, parent in tree if parent == run_id),
+                               workspace_id=None if workspace is None else workspace[0], workspace_lost=False,
+                               announced=announced)
+
+    def _paused_turns(self, scope: RunScope, config: RunConfig) -> Any | None:
+        """FR-196, P6-D18 (M57): how a run records its paused turn's calls, or None for a run that
+        writes no paused turn -- off Postgres, a child, a run given a caller's budget_lease (an
+        orchestrator's run, with its plan, is one) -- so it keeps today's cancellation."""
+        caller_lease = config.budget_lease is not None and config.budget is None
+        if scope.owner is None or config.parent_run_id is not None or caller_lease:
+            return None
+        from types import SimpleNamespace
+
+        runs = self._persistence.runs
+        return SimpleNamespace(started=partial(runs.paused_call_started, scope.run_id, owner=scope.owner),
+                               finished=partial(runs.paused_call_finished, scope.run_id, owner=scope.owner))
+
     @staticmethod
     def _budgeted(config: RunConfig) -> RunConfig:
         """FR-172: a run's own budget, as the lease the rest of the run already obeys.
@@ -1125,9 +1371,10 @@ class Runner:
         lease = BudgetGovernor.for_single_run(config.budget).lease(SINGLE_RUN)
         return replace(config, budget_lease=lease)
 
-    def _open(self, spec: AgentSpec, config: RunConfig) -> _OpenedRun:
-        """Everything decided before a run starts; configuration errors raise here."""
-        run_id = str(uuid.uuid4())
+    def _open(self, spec: AgentSpec, config: RunConfig, run_id: str | None = None) -> _OpenedRun:
+        """Everything decided before a run starts; configuration errors raise here. A resume
+        (FR-197) opens the run it resumes, under a fresh owner."""
+        run_id = str(uuid.uuid4()) if run_id is None else run_id
         from .leases import new_owner
 
         # FR-191 (M55): on Postgres the run is owned, by a value fresh for this acquisition.
@@ -1200,15 +1447,28 @@ class Runner:
         control.started_at, control.started_ns = wall_clock(), now_ns()
         scope, meter = opened.scope, opened.meter
         control.owner = scope.owner  # FR-191: for the writes it makes as the run outside the loop
+        control.run_id = scope.run_id
         self._live[scope.run_id] = (events, control, config)
         try:
             return await self._driven(spec, task, config, opened, events, control)
+        except RunLeaseLost:
+            if control.detached:
+                raise RunDetached(scope.run_id) from None  # FR-193: closed by aclose(), not taken over
+            raise
         finally:
             if self._renewer is not None:
                 self._renewer.release(scope.run_id)  # FR-191: before the run's task ends
             self._live.pop(scope.run_id, None)
             if self._workspaces is not None:
                 self._workspaces.forget(scope.run_id)
+                if control.lease_lost:
+                    # FR-193 (pre-review): a run that lost its lease, or was detached, releases its
+                    # workspace slot; its space is forgotten without removal -- another Runner may
+                    # drive it now. Only a detached run's egress is stopped: a taken-over one's is its new owner's.
+                    self._workspace_runs.pop(scope.run_id, None)
+                    with contextlib.suppress(Exception):
+                        await self._workspaces.spare(scope.run_id, stop_egress=control.detached,
+                                                     keep=control.detached)
 
     def _top_emitter(self, run_id: str, top_run_id: str, control: RunControl) -> Any:
         """FR-120: for a run beneath another, a way to emit an approval event on its
@@ -1218,7 +1478,7 @@ class Runner:
 
         async def emit_top(event_type: str, payload: dict[str, Any], task_id: str | None) -> None:
             live = self._live.get(top_run_id)
-            if live is not None:
+            if live is not None and not live[1].detached:  # FR-193: nothing on a detached parent's stream
                 await control.store(live[0].emit, event_type, payload, task_id=task_id)
 
         return emit_top
@@ -1254,6 +1514,7 @@ class Runner:
                 meter=meter,
                 control=control,
                 provider_name=opened.provider_name,
+                resume=opened.resume,
             )
         except asyncio.CancelledError:
             # FR-191 (M55): a run taken over is told so in _cancelled's first step, _still_owned.
@@ -1486,6 +1747,7 @@ class Runner:
         meter: RunMeter,
         control: RunControl,
         provider_name: str | None = None,
+        resume: Any = None,
     ) -> RunResult:
         run_id = scope.run_id
         self._started.add((scope.tenant_id, scope.project_id, run_id))
@@ -1494,11 +1756,7 @@ class Runner:
         control.failure = config.pending_failure
         limits = self._limits_for(config)
         # FR-69: refused before anything runs, with or without persistence.
-        budget_record = self._budget_record(config.budget_lease, recorded_model)
-        if _delegates(spec) and "budget_policy" in budget_record:
-            # FR-184: named only on a run that delegates, so every other manifest is as it was (NFR-53).
-            policy = config.budget_lease.governor.policy
-            budget_record["budget_policy"]["delegation_fraction"] = _decimal_text(policy.delegation_fraction)
+        self._budget_record(config.budget_lease, recorded_model)
         # FR-77 (M20): the tools this run's agent is sent, and so the only ones its
         # executor resolves. Every registered tool when the run carries no policy.
         policy = config.context_policy
@@ -1533,6 +1791,8 @@ class Runner:
                 from .subagents import SubagentPool
 
                 pool = SubagentPool(self, limits=limits, context_policy=config.context_policy)
+                if resume is not None:
+                    pool._spawned[run_id] = resume.tasks  # FR-197: the task count from its children's rows
                 extended.register(delegate_tool(spec.delegate, workspace, pool, config.principal_context))
             registry = extended
         # FR-125 (M33): plus the MCP tools its agent names, rebuilt each turn; read once
@@ -1548,7 +1808,8 @@ class Runner:
             # transaction as the run row, so no failure between the two can
             # leave a run that nothing can explain. The primary key guarantees
             # "at most one"; passing it here guarantees "at least one".
-            await control.store(
+            # FR-197 (M57): a resumed run has both; its claim already took its lease and holds it.
+            await (control.store(
                 partial(self._persistence.runs.start_run, scope),
                 agent_spec_id=spec.id,
                 max_turns=config.max_turns,
@@ -1557,32 +1818,10 @@ class Runner:
                     config.principal_context.to_json() if config.principal_context else None
                 ),
                 parent_run_id=config.parent_run_id,
-                manifest=build_manifest(
-                    sdk_version=__version__,
-                    agent_spec_id=spec.id,
-                    instructions=spec.instructions,
-                    tool_profile=spec.tool_profile,
-                    tool_spec_hashes=[s.schema_hash() for s in self._registry.specs()],
-                    tools_sent=[{"name": s.name, "schema_hash": s.schema_hash()} for s in registry.specs()],
-                    gate_policy=None if config.gate_policy is None else config.gate_policy.to_json(),
-                    approval_timeout=float(config.approval_timeout),
-                    mcp_servers=[] if self._mcp is None else self._mcp.records(),
-                    workspace=None if spec.workspace is None else {
-                        "provider": None if self._workspaces is None else self._workspaces.provider.name,
-                        **spec.workspace.record()},
-                    model_id=recorded_model or "unspecified",
-                    **self._model_versions(recorded_model, client_key),
-                    policy_version=type(spec.checker()).__name__,
-                    max_output_tokens=max_output_tokens,
-                    reasoning_effort=reasoning_effort.value if reasoning_effort is not None else None,
-                    pricing=self._pricing_record(recorded_model),
-                    scheduler_limits=limits.to_json(),
-                    preset=_recorded_preset(spec.preset, spec.instructions),
-                    role_turns=config.role_turns,
-                    **budget_record,
-                ),
-            )
-            if scope.owner is not None:
+                manifest=self._manifest(spec, config, registry.specs(), recorded_model, client_key,
+                                        max_output_tokens, reasoning_effort, limits),
+            ) if resume is None else asyncio.sleep(0))
+            if scope.owner is not None and resume is None:
                 # FR-191: held from the moment its row exists until it ends (_drive releases it).
                 self._lease_renewer().hold(scope.run_id, scope.owner, control.lose)
 
@@ -1594,22 +1833,33 @@ class Runner:
         # messages path that HAD been offloaded stalled 14 ms under the same
         # probe. Moving three of four store paths off the loop is the defect
         # this comment exists to prevent recurring.
-        await control.store(
-            events.emit,
-            EventType.RUN_STARTED,
-            {
-                "agent_spec_id": spec.id,
-                "model": recorded_model,
-                "provider": client_key,
-                "max_turns": config.max_turns,
-                # FR-57: so a run's own events name its parent (FR-21), None at the top.
-                "parent_run_id": config.parent_run_id,
-                # Recorded, never read in Phase 0 (ADR-27).
-                "principal_context": (
-                    config.principal_context.to_json() if config.principal_context else None
-                ),
-            },
-        )
+        if resume is not None:
+            # FR-197: the resumed handle's stream starts here; the manifest is not rewritten.
+            await control.store(events.emit, EventType.RUN_RESUMED, {
+                "previous_owner": resume.previous_owner, "owner": scope.owner,
+                "pending_interruption_ids": list(resume.pending)})
+            workspace = self._workspace_runs.get(run_id)
+            if workspace is not None and resume.workspace_id is not None:
+                # FR-199 (M57): reattached when its provider still has it; otherwise lost, and its
+                # paused turn's workspace calls fail WorkspaceLost with the model told.
+                resume.workspace_lost = not await workspace.reattach(resume.workspace_id)
+        else:
+            await control.store(
+                events.emit,
+                EventType.RUN_STARTED,
+                {
+                    "agent_spec_id": spec.id,
+                    "model": recorded_model,
+                    "provider": client_key,
+                    "max_turns": config.max_turns,
+                    # FR-57: so a run's own events name its parent (FR-21), None at the top.
+                    "parent_run_id": config.parent_run_id,
+                    # Recorded, never read in Phase 0 (ADR-27).
+                    "principal_context": (
+                        config.principal_context.to_json() if config.principal_context else None
+                    ),
+                },
+            )
 
         # FR-138 (M38): a run whose agent has a workspace and was given none fails before its first
         # model call, with no workspace tool offered.
@@ -1727,6 +1977,7 @@ class Runner:
             owner=scope.owner,
             confirm=None if scope.owner is None else partial(
                 control.store, self._persistence.runs.confirm, scope, self._lease_seconds),
+            paused_turns=self._paused_turns(scope, config),
         )
 
         # Only what the caller set: a run that sets none of M9's options sends
@@ -1744,6 +1995,7 @@ class Runner:
             instructions=spec.instructions,
             model_settings=model_settings,
             principal_context=config.principal_context,
+            resume=resume,
         )
 
         if outcome.exhausted_turns:

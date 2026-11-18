@@ -78,6 +78,12 @@ class EventType(str, Enum):
     WORKSPACE_REMOVED = "WorkspaceRemoved"
     # FR-162 (M44): a connection through a workspace's egress proxy, allowed or refused.
     WORKSPACE_CONNECTION = "WorkspaceConnection"
+    # FR-197 (M57): a paused run resumed by another acquisition -- `previous_owner`, `owner`, and
+    # `pending_interruption_ids`, the interruptions still undecided when it was claimed.
+    RUN_RESUMED = "RunResumed"
+    # FR-198 (M57): a call started before its run's process stopped, of a tool not idempotent,
+    # reported OutcomeUnknown and never run again -- `tool_call_id` and `tool`.
+    TOOL_OUTCOME_UNKNOWN = "ToolOutcomeUnknown"
 
 
 @dataclass(frozen=True)

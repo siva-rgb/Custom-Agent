@@ -114,6 +114,15 @@ class ToolBlocked(ToolError):
     run's tenant and project -- it changed, or was first seen, after its model was shown it."""
 
 
+class OutcomeUnknown(ToolError):
+    """FR-198 (M57): a call started before its run's process stopped, of a tool not idempotent:
+    it may or may not have happened, so it is never run again."""
+
+
+class WorkspaceLost(ToolError):
+    """FR-199 (M57): a resumed run's workspace was gone, so a call prepared for it did not run."""
+
+
 class WorkspaceRefused(ToolError):
     """FR-144: a workspace past one of its measured bounds refuses every later command and
     write; the message names the bound."""
@@ -231,6 +240,26 @@ class ClaimLeaseLost(AgentSDKError):
     def __init__(self, key: str) -> None:
         self.key = key
         super().__init__(f"claim-lock key {key!r}: this holder's lease lapsed or was taken; nothing was written")
+
+
+class RunNotResumable(AgentSDKError):
+    """FR-197 (M57): Runner.resume refused, before any row is written. `reason` names why:
+    `in-memory store`, `unknown`, `ended`, `child`, `plan`, `budget_lease`, `not paused`,
+    `live lease`, `claimed`, or `mismatch: <field>`. The message names no run, so a refusal
+    never names another tenancy's run (NFR-58)."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"the run cannot be resumed: {reason}")
+
+
+class RunDetached(AgentSDKError):
+    """FR-193 (M57): the Runner driving a paused run was closed with aclose(), so the run was
+    detached, writing nothing; it stays `running` and is resumable once its lease lapses."""
+
+    def __init__(self, run_id: str) -> None:
+        self.run_id = run_id
+        super().__init__(f"run {run_id} was detached by aclose(): it stays running and is resumable")
 
 
 class RunLeaseLost(AgentSDKError):
