@@ -1366,7 +1366,7 @@ approved with it.
 
 | Decision | P6-D1 to P6-D19, 2026-11-12 |
 |---|---|
-| P6-D1 Scope | Phase 6 is specified in increments. Increment 1 is durable pauses; crash recovery of a running run and idempotency keys are increment 2 |
+| P6-D1 Scope | Phase 6 is specified in increments. Increment 1 is durable pauses; crash recovery of a running run and idempotency keys are increment 2; replay is increment 3 (amended by P6-D20) |
 | P6-D2 Resume | From the store: `Runner.resume(run_id, agent, config)` rebuilds the run from Postgres within the caller's tenancy. No serialized `RunState`. The in-memory store keeps today's limits |
 | P6-D3 Unknown calls | A tool call whose outcome is unknown is never re-run: it is recorded `OutcomeUnknown` and the model is told it may or may not have happened. A tool declared idempotent may be re-run |
 | P6-D4 Workspaces | On resume, the run's workspace is found by its labels and reattached if the provider still has it; if not, the run resumes with a fresh workspace and the model is told what was lost |
@@ -1459,6 +1459,159 @@ approved with it.
   - after every process ends, no workspace of a run that ended remains, and, on Docker, no workspace of a paused run was reaped.
   - **Checked against the store, the provider and each process's own output,** each check naming its subject with a witness independent of the property (KNOWLEDGE-1afcf6b2): ten times on `DockerProvider` before review, and on `FakeProvider` in the gates, under DECISION-a00773b0 and DECISION-a7d6a1f5.
 
+### Phase 6, increment 2: crash recovery (M59 to M61)
+
+Increment 1 made a run paused on a tool approval survive its process. A run that was *running*
+when its process died still cannot be recovered: `Runner.resume` refuses it `not paused`, its
+claim requires a `paused_turns` row, and the next `Runner` on its host reaps its workspace.
+Increment 2 makes such a run recoverable by an explicit `Runner.resume`, from its last stored
+step, with an idempotency key on every tool call so a tool can recognise a call run again, and
+lets an application list the runs to recover and abandon the ones it will not. Replay is
+increment 3 (DECISION-62c766a6).
+
+**What exists** (inventory of 2026-11-25, checked against the code and by the draft's review):
+- **Resume** (`api.py`, `Runner.resume`) refuses, in order: an in-memory store, `unknown`, this
+  `Runner`'s own live run, `ended`, `child`, `plan`, `budget_lease`, `not paused`, `live lease`,
+  a mismatch, then `claimed`. A running run with no `paused_turns` row is refused `not paused`
+  whatever its lease. The claim (`postgres.py`, `claim`) requires `EXISTS paused_turns` and
+  `lease_expires_at < now()`, so a null lease is never claimed.
+- **A run's first writes:** `start_run` writes the run's row and manifest; the task's USER
+  message is appended afterwards, in a separate write. A resume passes an empty task, so the
+  task exists only in that message.
+- **A running turn's record:** `ModelCalled` is written before the `after_model` hook, and the
+  assistant message after it, in a separate write, before any call runs. After that append the
+  loop may still end the run: an unfinished stop reason (`max_tokens`, `content_filter`, FR-26),
+  a schema re-ask or `output_contract_violation` (FR-71), or `control.failure`. `before_tool`
+  hooks run while a batch is prepared. Outside a paused turn no call is marked `started` or
+  `finished` and the post-hook calls are not stored; `ToolCalled` is written at step 9, best
+  effort. The TOOL message is written after every call of the turn has finished. Spend reaches
+  the run's row and manifest only at the terminal write.
+- **Crash points that leave a turn in memory only:** (a) during a model call; (b) after a billed
+  response, before its `ModelCalled`; (c) between `ModelCalled` and the assistant message; (d)
+  while a batch is prepared, its hooks run but nothing stored; (e) while calls run, with no
+  record of which started or finished; (f) after every call finished, before the TOOL message;
+  (g) between batches of a turn; (h) after a compaction's `ModelCalled`, before its summary is
+  written. A compaction's `ModelCalled` carries the coming turn's number, and resume counts
+  turns from the maximum of every `ModelCalled`.
+- **The paused turn** (`paused_turns`, FR-196) records `finished`, `prepared` and `started` by
+  position, and `_continue_paused` continues a turn from it: finished results kept, prepared
+  calls resolved without their `before_tool` hook, a started call not idempotent reported
+  `OutcomeUnknown`, an idempotent one run again unless it asked for input. Marks are written only
+  while `RunControl.paused` is set, which `resume` sets for every resumed run, and `aclose()`
+  detaches every run whose control is paused (FR-193).
+- **Idempotency:** `ToolSpec.idempotent` (default `False`, P6-D9) is read only by
+  `_continue_paused`, and is stored nowhere: the manifest's `tools_sent` holds each tool's name
+  and `schema_hash`. Nothing named an idempotency key exists. A tool receives per-call context
+  only through a `ToolScope` parameter, which carries `run_id` and `tool_call_id`. The in-memory
+  session store has no sequence numbers and its `append` returns None.
+- **Spend:** a model call cut off by cancellation is charged `charge(None, None)`, which makes a
+  USD ceiling count as reached (FR-172).
+- **Workspaces:** reaping spares a running run's workspace only if it has a `paused_turns` row or
+  a live lease whose owner's process is not provably dead, so a crashed running run's workspace
+  is reaped by the next `Runner` on its host (FR-151). Reattaching removes the dead process's
+  command containers, proxy and network and keeps the volume (FR-199).
+
+**The decisions.** P6-D20 to P6-D24 are the owner's choices of 2026-11-25 (DECISION-62c766a6,
+DECISION-bf585ac4). P6-D25 to P6-D29 are defaults this specification proposes, approved with it,
+revised after the draft's read-only review.
+
+| Decision | P6-D20 to P6-D29, 2026-11-25 |
+|---|---|
+| P6-D20 Increments | Phase 6 has three increments: durable pauses, crash recovery with idempotency keys, replay (amends P6-D1) |
+| P6-D21 Trigger | Recovery is explicit: `Runner.resume(run_id, agent, config)` on a running run whose lease lapsed, the call increment 1 uses for pauses, with a listing of recoverable runs. Nothing recovers a run on its own |
+| P6-D22 Resume point | A recovered run continues from its last stored step. A model call in flight at the crash is made again, since it has no side effect; a finished tool call never runs again |
+| P6-D23 Idempotency keys | Every tool call has a stable key, passed to its tool. A started call of a tool declared idempotent runs again with the same key; any other is `OutcomeUnknown` (P6-D3). No result cache |
+| P6-D24 Scope | Top-level runs on Postgres, as increment 1. A running child is cancelled (P6-D18); a run with a plan or a caller's `budget_lease` stays unrecoverable |
+| P6-D25 The turn record | Every tool turn of a recoverable run records itself in `paused_turns`, which gains a `paused` flag: written with the assistant message, its calls marked prepared, started and finished. A pause sets the flag, in the write that records its batch. The table keeps its name; a `Runner` of the previous version must not list, decide or resume on a migrated store, declared (NFR-64) |
+| P6-D26 Unknown spend | A run recovered from anything but a clean pause (its row paused, no started call without a result) has an unknown cost from then on (NFR-11): a model call or command may have been billed and never recorded. The budget is charged from the events only, never with an unknown, declared as a possible overshoot |
+| P6-D27 Abandoning | `Runner.abandon(run_id, tenant_id, project_id, reason=None)` ends a lapsed run `cancelled` without its spec, in one transaction, so a run nobody will recover does not hold its workspace forever |
+| P6-D28 Workspaces kept | Reaping spares the volume and snapshots of every running top-level leased run, whatever its owner's state, until the run ends, and removes a dead owner's command containers, proxy and network (amends FR-151 and FR-199) |
+| P6-D29 Milestones | M59 the turn record, the task's first write and idempotency keys; M60 recovery, listing and abandoning (example 49); M61 the exit signal (example 50). DECISION-d560656e's order and gates apply |
+
+#### M59: the turn record and idempotency keys
+
+- FR-202: **The turn record** (P6-D25). Amends FR-196, FR-193 and FR-191's list of owned writes. Migration `0032` adds `paused BOOLEAN NOT NULL DEFAULT false` to `paused_turns`, setting it true on the rows that exist.
+  - **Whose:** a leased top-level run with neither a plan nor a caller's `budget_lease`, the runs FR-196 records. Children, in-memory runs, runs with a plan and runs given a caller's `budget_lease` write none, as today.
+  - **The task with the run:** `start_run` writes the task's USER message in the transaction of the run's row and manifest, so no run exists without its task. This applies to every run on Postgres, and the loop no longer appends the task there; on the in-memory store the loop appends it as today.
+  - **Written with the assistant message, in this order:** the model's response, its `after_model` hook, then one store call that appends the assistant message and, if it carries tool calls and its stop reason is finished, the turn's `paused_turns` row, in one transaction, which `ModelCalled` joins when the run's event sink is the SDK's own (as `append_with_event` does today; another sink gets the event in a separate write after it). A response with an unfinished stop reason (FR-26) writes no row, since none of its calls runs. A HALT from the hook, or a hook that raises, writes `ModelCalled` alone, as today's accounting does. If the combined write fails, the run fails as a store failure does, its usage in the `RunResult`, and that `ModelCalled` is not stored. Crash point (b) widens by the hook's duration, declared.
+  - **Prepared:** when a batch is prepared, after its `before_tool` hooks and before any call of it reaches step 6, one owned write records each call's post-hook `ToolCall` in `prepared`, and each call refused at steps 1 to 5 in `finished`. From the first batch with a call awaiting approval onward, no batch gets such a write: the atomic pause write records every one of them, their interruptions, their prepared entries with interruption ids and `paused` in one transaction (FR-196), as `append_pause` records the batches after a pause today. So no prepared entry of a call that needs approval exists without its interruption, and no batch after it is prepared ahead of it. If a prepare write fails, every call of the batch is `check_failed` (NFR-30) and none runs; if the pause write fails, every call it would have recorded is `check_failed` and none runs (amends FR-196, whose failure left a mixed batch's other calls to run). A crash during a batch's preparation, before its write, runs that batch's hooks again on recovery, declared (crash point d).
+  - **Started and finished:** as FR-196 states for a paused turn, now for every turn of a recoverable run: `started`, a list of positions as today, once a call has its slot and before its step 6, its key recomputed from the position on read (FR-203); `finished` with its result once it ends, merged into the row's `finished` under its position. A failed `started` write leaves the call unrun; a failed `finished` write leaves it started, so a recovery reports it `OutcomeUnknown` (FR-198). These now apply to runs that are never recovered too.
+  - **A pause** sets `paused` true in the transaction that writes its interruptions and the prepared entries of every batch from the first one awaiting approval, an update of the row (FR-196's atomic pause write). The flag stays true until the TOOL message removes the row.
+  - **Removed** in the transaction that appends the turn's TOOL message, as today. A turn that ends without one, by a crash, a lost lease or a detach, leaves its row, which is what recovery reads. Every write here is owned (FR-191).
+  - **Planned stops** (amends FR-193): `aclose()` detaches a run only while its row is `paused`; a running run is cancelled as FR-50 states. `RunControl.paused` follows the row's flag, set by a pause and by a resume of a paused row, and the marks are written whenever the run has a row, not only while paused.
+  - **Readers:** `Runner.interruptions`, `resume` and reaping read `paused_turns`; a pause is a row with `paused` true. `paused_turn` keeps its contract and returns `paused`.
+- FR-203: **Idempotency keys** (P6-D23). A tool call driven by a run's loop has an `idempotency_key`, a `str`: `str(uuid.uuid5(NAMESPACE, f"{run_id}/{n}/{position}"))`, where `NAMESPACE` is `uuid.uuid5(uuid.NAMESPACE_URL, "agentsdk:idempotency-key:v1")`, `n` is the assistant message's `sequence_no` on Postgres and its 1-based index in the run's history on the in-memory store, and `position` the call's 0-based index among that message's tool calls. It is stable across a pause, a resume and a recovery (on Postgres `sequence_no` is assigned once per insert and history is never rewritten, compaction included), distinct for every call, and the same for a call run again. The model's `tool_call_id` is not used, since a model may repeat one.
+  - **None:** under a custom `SessionStore` whose `append` returns no position, and for a `ToolExecutor` driven without the loop, declared.
+  - **Delivered:** `ToolScope.idempotency_key`, set with `tool_call_id`; the call's `ToolCalled` payload, so a call run again writes a second `ToolCalled` with the same key. An MCP call sends it as request metadata, `meta={"agentsdk/idempotency_key": key}`, which the pinned `mcp` 2.3.0's `ClientSession.call_tool` accepts. A workspace command carries none, declared.
+  - **Not** part of any hash or of the manifest.
+  - **`idempotent` compared on resume** (amends FR-198 and FR-197's comparison): each manifest's `tools_sent` entry gains `idempotent`, and a resume re-supplying a tool whose `idempotent` differs is refused `mismatch: tools_sent`, so a declaration changed between crash and recovery cannot turn a call unknown into a call run again. MCP tools are compared through their servers (NFR-36), not here: their entries also record `idempotent`, and a started MCP call whose connected tool's `idempotent` differs from the stored one, or whose server or tool is not connected on resume, is `OutcomeUnknown`. A manifest written before M59 has none, and is compared as today, declared.
+
+#### M60: recovery, listing and abandoning
+
+- FR-204: **Recovering a running run** (P6-D21, P6-D22, P6-D26). Amends FR-197, and FR-198 and NFR-57, which now hold for every turn of a recoverable run.
+  - **Refusals:** `not paused` is removed, and the claim no longer requires a `paused_turns` row. Added, after `budget_lease` and before `live lease`, before any row is written: `no lease`, a row whose lease is null (written before M55); then `no turn record`, a run whose last message is an assistant message with tool calls and a finished stop reason and no `paused_turns` row (written before M59). FR-197's other refusals keep their order.
+  - **The loop's resume branch** is restructured for four entries: a paused row, an unpaused row, a last message that ends the run, and a last message that leads to a model call. A run that ends from a stored message ends through the normal terminal path, its `RunCompleted` or `RunFailed` and terminal row as a run that never stopped writes them.
+  - **A paused row** (`paused` true) continues as FR-197 states.
+  - **An unpaused row** continues the same way: finished results kept in position; each started call of a tool not idempotent `OutcomeUnknown`, with `ToolOutcomeUnknown`; each started call of an idempotent tool run again with its key and its `after_tool` hook, unless it asked for input (FR-198); each prepared call run without its `before_tool` hook, none of which needs approval (FR-202); each call of the assistant message not yet prepared prepared now, its hooks run once; a started position with no prepared entry `OutcomeUnknown`. A call prepared now that needs approval pauses the turn as P4-D13 states, by the atomic pause write. Calls run in issue order, batch by batch, none after a call still awaiting its decision. Then the TOOL message.
+  - **A stored assistant message with no `ModelCalled`** (possible only with a sink that is not the SDK's, FR-202): its turn is counted from the assistant messages instead, its stop reason taken as finished if it carries tool calls and otherwise as `stop`, declared.
+  - **No row, the last message an assistant message without tool calls, or with an unfinished stop reason:** the loop's decision after that message is made again from the stored message and its `ModelCalled.stop_reason`: an unfinished stop reason fails the run as FR-26 states; an output schema is checked, and a mismatch is re-asked once or fails `output_contract_violation` (FR-71); otherwise the run ends `completed` with that message as its output, making no model call. A stop reason changed by an `after_model` hook is not stored, so recovery uses the model's, declared; a re-ask made before the crash is not counted, so a recovered run may re-ask once more, declared; a `control.failure` set before the crash is lost, declared.
+  - **Otherwise** the next turn's model call is made, its turn the maximum `turn` of the run's `ModelCalled` events whose `purpose` is not `compaction`, plus one. A compaction cut off before its summary was written is made again, its first call billed and counted, and an artifact it wrote may stay unreferenced, declared; one whose summary was written is not.
+  - **Spend** (P6-D26, amends FR-197's spend rule for a paused row with a started call without a result): rebuilt and charged to the budget from the events as FR-197 states, an event of an unpriced model charged as the live path charges it; the governor is never charged for spend the crash may have left unrecorded. A run recovered from anything but a clean pause records `cost_usd` None in its `RunResult` and terminal write, and its usage is what its events hold, an undercount. Its budget may overshoot its ceiling by the spend the crash left unrecorded, at most one model call and `max_concurrent_tools` commands per running agent per crash, declared.
+  - **Emits `RunResumed`**, which gains `recovered: bool`, true exactly when the cost became unknown.
+  - **A lost workspace** (FR-199): each started call of a tool not idempotent is `OutcomeUnknown`; each other started, prepared or unprepared workspace call fails `WorkspaceLost`. The loss is recorded durably by one store call that marks the old workspace's `workspaces` row removed with reason `lost` and appends the notice to the model, in the transaction of the turn's TOOL message, or, with no turn record, on its own before the next model call. A second recovery finds the loss recorded and writes no second notice.
+  - **Orphans, tenancy and the claim** as FR-197 states. The window between a lease check and a call's step 6 (FR-191) now applies to every turn: a run whose lease lapses by suspension may be recovered while its owner's call runs, declared.
+- FR-205: **Listing and abandoning** (P6-D21, P6-D27).
+  - **`Runner.recoverable(tenant_id, project_id, limit=100)`** returns, newest lapse first, null leases last, ties by `run_id`, from one query that also computes each refusal, for each top-level `running` run of that tenancy whose lease has lapsed by the database's clock or is null, a `RecoverableRun`: `run_id`, the previous `owner`, `lapsed_at` (None for a null lease), `paused` (a row with `paused` true), and `refusal`, the reason `resume` would refuse it before comparing a spec (`plan`, `budget_lease`, `no lease`, `no turn record`), or None. It writes nothing, and names no other tenancy's run. On the in-memory store it raises `RunNotResumable('in-memory store')`. `limit` is an `int` from 1 to 1000, else `ValueError`.
+  - **`Runner.abandon(run_id, tenant_id, project_id, reason=None)`** takes any listed run, whatever its `refusal`, and ends it `cancelled` as FR-50 states, all in one transaction that begins with FR-197's claim, accepting a null lease, and is written as its new owner:
+    - each pending interruption is decided `cancel`;
+    - each call of a turn record without a result gets one: `OutcomeUnknown` for a started call (abandon has no spec, so every started call is treated as possibly run), `ToolCancelled` for the rest. A last assistant message with tool calls and no turn record (written before M59) gives each of its calls `OutcomeUnknown`. These go in one TOOL message, with their `ToolCalled` events;
+    - `RunCancelled` is written with the reason, or `abandoned`, then the terminal row with `cost_usd` None;
+    - its running children are cancelled as FR-197's orphans.
+
+    A plan's and its nodes' rows are left as they stand, declared. Its workspace is then removed if this `Runner`'s provider holds it; otherwise reaping removes it once the run has ended. `abandon` returns the `RunResult`. It refuses `unknown`, `ended`, `child`, `live lease`, `claimed` and the in-memory store as `resume` does. Killed before its transaction commits, it leaves the run as it was, its claim included.
+  - **Workspaces kept** (P6-D28, amends FR-151 and FR-199): reaping spares the volume and snapshots of every `running` top-level run with a lease, whatever its owner's state, until it ends, and, only while the run's lease is lapsed by the database's clock and the run row's current `owner` names a process provably dead (`is_dead`), both read in the query that computes the spared set and never judged by the workspace's `agentsdk.owner` label, which keeps its creator's name after a reattach, releases its resources through a new provider operation, `release(handle)`, which removes the handle's command containers, egress proxy and network and keeps its volume and snapshots. A run whose lease is live, a recovered run's included, or whose owner's process may be alive (a suspended machine), has nothing released. A run claimed between that query and its release may lose a command container the recovering `Runner` just started, declared as the window FR-191 declares between a lease check and a call's step 6. `DockerProvider` implements it as reattach's cleanup does; `FakeProvider` marks the handle's commands ended and records the release. A provider without `release` gets nothing removed for a spared workspace, declared. A child's or an unleased run's workspace is reaped by the owner rule as today. A crash nobody recovers or abandons keeps its volume, declared. A dead process's stdio MCP servers are its OS's to end, declared (P4-D25).
+- FR-206: **Example 49** (`scripts/49_crash_recovery.py`), its `--offline` mode as example 46's, and on Postgres with `FakeProvider` and with Docker. Its processes kill themselves at named boundaries through a store and event sink the example wraps around the SDK's, with no seam in the SDK. A process drives a general agent and is killed at each crash point in turn:
+  - before the task is written;
+  - during a model call;
+  - after the assistant message, before any call;
+  - while a batch is prepared;
+  - while a batch with a call awaiting approval is paused;
+  - while a call of a tool not idempotent runs, and while an idempotent one runs;
+  - in a parallel batch with some calls finished and others started;
+  - between two batches;
+  - after every call finished, before the TOOL message;
+  - between turns;
+  - during a compaction;
+  - while a delegated child runs;
+  - with an input request pending;
+  - during an MCP call;
+  - after a final answer, before the terminal write;
+  - while being recovered.
+
+  Each time another process lists the run recoverable, resumes it, and it completes; another run is abandoned, and a clean pause is resumed as the cost-known control. It checks:
+  - the turn record's rows at each point;
+  - that no finished call ran again, and no `before_tool` hook once its batch's prepare record was written;
+  - that the idempotent call ran again with the same key and every key was distinct (its tool, and an MCP server's, record each key received);
+  - that no call needing approval ran without its decision;
+  - `OutcomeUnknown` for the other started calls;
+  - `cost_usd` None after a crash and known after the clean pause;
+  - on Docker, the workspace reattached with its files, and a spared workspace's dead containers released while its volume survives;
+  - the abandoned run's complete record;
+  - that every refusal wrote nothing.
+
+#### M61: the exit signal
+
+- FR-207: **The exit signal** is a test and an example. `scripts/50_recovery_contention.py`, its `--offline` mode as example 46's, runs general agents of two tenancies in several processes on one Postgres store, their starts shuffled with random delays; processes are killed at random points while runs are running, while paused, while being recovered (a recovering process killed mid-recovery, recovered again), and while claim leases are held. The checks:
+  - every run killed is recovered by exactly one process and completes once, or is abandoned once;
+  - no call needing approval runs without its decision;
+  - no call of a tool not idempotent runs twice, every call cut off is reported `OutcomeUnknown`, an idempotent call run again receives the key it had, and no two calls share a key;
+  - no finished call runs again, no `before_tool` hook runs again once its batch's prepare record is written, and finished results survive in position;
+  - a run with a live lease is never taken over;
+  - spend continues from before, cost is unknown after a crash and known after a clean pause, and each budget holds within FR-204's declared overshoot;
+  - nothing of one tenancy is listed, recovered or abandoned by the other;
+  - no volume of a recoverable run was reaped, and after every process ends none of a run that ended remains.
+  - **Checked against the store, the provider and each process's own output,** each check naming its subject with a witness independent of the property (KNOWLEDGE-1afcf6b2): ten times on `DockerProvider` before review, and on `FakeProvider` in the gates, under DECISION-a00773b0 and DECISION-a7d6a1f5.
+
 ## Non-functional requirements
 
 - NFR-1: Provider-agnostic. Switching between `openai.*`, `bedrock.*`, `azure.*`, and `vertex_ai.*` models is a configuration change only — no SDK source file changes, no new adapter.
@@ -1540,6 +1693,24 @@ approved with it.
 - NFR-57: A resumed run never repeats a side effect it may already have caused: no finished call and no `before_tool` hook runs again, and a started call of a tool not idempotent is reported `OutcomeUnknown`, never re-run (P6-D3).
 - NFR-58: Durability never crosses tenancy. Listing, deciding, resuming, reattaching a workspace and taking a claim lease are each confined to the caller's tenant and project, and a refusal never names another tenancy's run (NFR-2, NFR-25).
 - NFR-59: Phase 6's first increment adds no runtime dependency (NFR-6). Leases, the renewer and holder tokens use PostgreSQL and the standard library.
+- NFR-60: A run that is never recovered behaves as it did before M59, with the same requests, events and messages. On Postgres the differences are:
+  - its task is written with its run's row;
+  - `ModelCalled` is written after the `after_model` hook, with the assistant message;
+  - each tool turn of a recoverable run writes its `paused_turns` row and marks, and a failed prepare or `started` write fails those calls (FR-202);
+  - `ToolCalled` carries `idempotency_key`, and an MCP call sends it as metadata;
+  - each manifest's `tools_sent` entry carries `idempotent`;
+  - a paused run resumed with a started call that has no result now has an unknown cost (FR-204). The existing tests pass, with only the edits listed in the review prompts, each made by the milestone that names it, as NFR-55 states. The edits expected:
+  - `tests/conftest.py`'s tracked tables and the last-migration assertion, for `0032`;
+  - `EXPECTED_EXAMPLES`, for examples 49 and 50;
+  - tests asserting `not paused`, a paused-only `paused_turns` row, or the separate task write;
+  - FR-151's reaping test of a killed `Runner`'s workspace (P6-D28);
+  - tests comparing whole `ToolCalled` payloads, manifests' `tools_sent`, or the order of `ModelCalled` and the `after_model` hook;
+  - M58's atomic-pause-write removal, now of an update;
+  - AC-115's checks of a resumed paused run's cost, where a call was started.
+- NFR-61: The turn record's writes are counted and bounded. A tool turn writes one combined write for its assistant message, one per batch before the first awaiting approval, two per call, one per pause and one TOOL message, gated exactly by example 49's count. The time spent inside those store calls is measured over at least 200 calls and reported as a median by example 49, gated under 50 ms on the gate machine. A `finished` merge rewrites the row's `finished` value, so its cost grows with the turn's results, bounded by the tool output cap (FR-30), declared.
+- NFR-62: A recovered run never repeats a side effect it may already have caused (extending NFR-57 to running runs). The only work run again is a model call, which has no side effect, a started call of a tool declared idempotent, with its same key, and the `before_tool` hooks of a batch whose prepare record was not yet written (FR-202, declared).
+- NFR-63: Recovery never crosses tenancy (NFR-58). `recoverable`, `resume` and `abandon` are each confined to the caller's tenant and project, and a refusal never names another tenancy's run.
+- NFR-64: Phase 6's second increment adds no runtime dependency (NFR-6). Keys use the standard library's `uuid`. Migration `0032` only adds a column. A `Runner` of the previous version reads every row as paused, so it must not list, decide or resume on a migrated store; every process sharing the store runs this version, declared.
 
 ## Constraints
 
@@ -1561,12 +1732,12 @@ approved with it.
 - No verification raises trust or clears taint, and no paraphrase is merged (P3-D15, P3-D16). Calibration suggests and never applies a threshold (P3-D19); an automatically adapting threshold waits for governed learning (I-23).
 - No MCP or tool catalog before Phase 4's second increment, and no credential brokering, OAuth client, or tenant-scoped skills and instruction bundles before its third (P4-D1, P4-D16); the approval manager is Phase 4's first.
 - Phase 4's second increment has no HTTP+SSE transport, no sampling, roots or logging (all deprecated in MCP 2026-07-28), no tasks extension, no server discovery from a registry, and no sandbox for a stdio server (Phase 5). It publishes no agent as an MCP server (after Phase 4). Phase 4 approves tool calls only: no approval of a plan, a message or a claim's trust in increment 1, and no standing decision outlives its run (P4-D7).
-- A paused run resumes only in the `Runner` that paused it; restart-surviving resume and recovering a run paused at a crash are Phase 6 (P4-D2, P4-D14, ADR-29). Phase 6's first increment makes a top-level run paused on a tool approval resumable by any `Runner` on its Postgres store (FR-191 to FR-200); a child's pause, a run that was running at a crash, and the in-memory store stay bound to their process (P6-D1, P6-D7).
+- A paused run resumes only in the `Runner` that paused it; restart-surviving resume and recovering a run paused at a crash are Phase 6 (P4-D2, P4-D14, ADR-29). Phase 6's first increment makes a top-level run paused on a tool approval resumable by any `Runner` on its Postgres store (FR-191 to FR-200); a child's pause, a run that was running at a crash, and the in-memory store stay bound to their process (P6-D1, P6-D7). Its second increment makes a top-level run that was running at a crash recoverable too (FR-204); children and the in-memory store stay bound to their process.
 - Phase 4's first increment ships no delete, move or patch tool, and its write tools create no directories (P4-D10).
 - Phase 5's first increment has no stdio MCP server inside the sandbox, no snapshot, no compute cost in budgets and no network for a workspace, not even by allow list (increment 2, P5-D1); no browser or computer-use tool (after increment 2); no microVM provider (ADR-09 amended, P5-D2). It never pulls or builds an image, runs no Windows container and offers no GPU. A workspace does not survive its `Runner`, except as debris reaping removes; resuming one is Phase 6.
 - Phase 5's second increment has no browser or computer-use tool (specified once it exists, P5-D16), no model tool for snapshots, no egress but HTTPS through the proxy to exact names, and no microVM provider.
 - No sandbox or workspace (Phase 5).
-- No durable interruptions, replay, or idempotency (Phase 6). Phase 6's first increment makes top-level tool approvals durable and makes `ToolSpec.idempotent` default to `False` (P6-D9); recovering a run that was running, idempotency keys, and replay are its second increment (P6-D1).
+- No durable interruptions, replay, or idempotency (Phase 6). Phase 6's first increment makes top-level tool approvals durable and makes `ToolSpec.idempotent` default to `False` (P6-D9); recovering a run that was running, and idempotency keys, are its second increment (FR-202 to FR-207), and replay its third (P6-D20). Increment 2 recovers top-level runs on Postgres only: a running child is cancelled, a run with a plan or a caller's `budget_lease` is not recoverable, MCP calls carry a key only if the pinned client passes `_meta`, workspace commands carry none, and nothing recovers a run on its own (P6-D21, P6-D24).
 - No context compaction in the first increment. The owner moved it from Phase 7 to Phase 2's second increment on 2026-09-14.
 - M14 exports a minimal span tree and no content; the full OpenTelemetry mapping and compatibility enforcement stay in Phase 8.
 - M15 measures; it builds no general-agent capability. A general-agent preset and a model-driven autonomous mode alongside the DAG are Phase 5A (owner, 2026-09-14): the preset is its first increment, above; the autonomous mode its second.
@@ -1939,6 +2110,61 @@ found the defects, turned into assertions.
 - AC-115: FR-193 and FR-196 to FR-200, on Postgres, with `FakeProvider` and on Docker: a killed process's paused run is resumed by another with the same spec and configuration and completes, its paused turn's finished results kept in position, no `before_tool` hook or finished call run again, its usage, its budget (its children's spend included, DECISION-23552895), turns and task count continuous; its workspace is reattached with its files (on Docker, and in one process on `FakeProvider`), and a lost one fails its prepared workspace calls `WorkspaceLost` with the model told; a started call of a tool not idempotent is `OutcomeUnknown` and an idempotent one runs again; a pending input request is decided `cancel`; an orphaned child is taken and ends `cancelled`; `aclose()` detaches a paused run with nothing written, raises `RunDetached`, drops it from the renewer so its lease lapses, spares its workspace and snapshots and removes the rest, while a cancelled `Runner.run` caller, a timeout, a loop shut down without `aclose()` and `RunHandle.cancel()` still end it `cancelled`; of two resumes at once exactly one proceeds; a run resumed by the `Runner` that held it before gets a fresh owner value (moved from AC-113); each refusal of FR-197 raises before any row is written; a paused run's workspace is never reaped by a `Runner` on its store; example 47 holds every check, and each fails without its subject.
 - AC-116: FR-201, the exit signal: example 48 holds every check ten times on `DockerProvider`, its starts shuffled and its processes killed at random points, and the gates hold it on `FakeProvider`. Each check fails without its subject: a test removes, in turn, the lease check on resume, the claim, the renewer, the owner condition on writes, the lease check before a call's step 6, the `started` record, the atomic pause write, the holder check on claim writes, the claim lease's renewal, the paused turn's record, the outcome-unknown rule, the spec and configuration comparison, the `WorkspaceLost` rule, the orphans' cancellation, expiry by the database's clock, `aclose()`'s detach and its write suppression, the renewer dropping a detached run, `aclose()`'s workspace exemption, the reaping exemption, the tenancy predicate on listing and resuming, and the spend carried into the rebuilt budget (DECISION-81d3a8a6, M58 round 1), and the check it guards fails.
 
+### Phase 6, increment 2
+
+- AC-117: FR-202 and FR-203, on Postgres and in memory:
+  - a run's task is written with its row;
+  - each tool turn of a recoverable run writes its turn record in one transaction with its assistant message, and with its `ModelCalled` under the SDK's event sink, after the `after_model` hook, and a response with an unfinished stop reason writes none;
+  - each call's prepared, started and finished marks are written as stated, each an owned write, and a failed prepare write fails its batch `check_failed` with no call run;
+  - every batch from the first with a call awaiting approval is recorded only by the atomic pause write, and a failed pause write runs none of its calls;
+  - the row is removed with the TOOL message, a pause sets it paused, and `aclose()` detaches only a paused row's run;
+  - every call's key is a `str` matching FR-203's formula on Postgres and in memory, stable across pause, resume and recovery, distinct per call, the same for a call run again, and present in `ToolScope` and `ToolCalled`;
+  - an MCP test server receives the key in the request's metadata;
+  - a resume re-supplying a tool with a different `idempotent` is refused `mismatch: tools_sent`;
+  - increment 1's tests pass with only NFR-60's listed edits.
+- AC-118: FR-204 to FR-206, on Postgres, with `FakeProvider` and on Docker, at each of example 49's crash points:
+  - a killed process's running run is listed recoverable, resumed by another with the same spec and configuration, and completes, or ends as the loop's decision on its last message makes it end;
+  - no finished call runs again, and no `before_tool` hook once its batch's prepare record was written;
+  - an idempotent started call runs again with its key, and any other is `OutcomeUnknown`;
+  - its turns are counted without compaction calls, and its usage and budget are continuous from its events, the governor never charged an unknown;
+  - its cost is unknown after the crash, and a clean pause's stays known;
+  - no call needing approval runs without its decision, a kill between a batch's preparation and its pause write included;
+  - on Docker its volume is reattached with its files, a spared workspace's dead containers are released while its volume survives, a recovered run's running command survives another `Runner`'s reaping, and a lost workspace is recorded once, its calls failed as FR-204 states;
+  - `abandon` ends a lapsed or unleased run `cancelled` in one transaction, its claim included, with a complete record, a started call `OutcomeUnknown`, and its children cancelled;
+  - no recoverable run's volume is reaped;
+  - each refusal raises before anything is written;
+  - NFR-61's write count holds, and its median is reported.
+
+  Example 49 holds every check, and each fails without its subject.
+- AC-119: FR-207, the exit signal: example 50 holds every check ten times on `DockerProvider`, its starts shuffled and its processes killed at random points, and the gates hold it on `FakeProvider`. Each check fails without its subject. A test removes, in turn:
+  1. the task's write with the run;
+  2. the single transaction of the assistant message and its turn record;
+  3. the prepare record;
+  4. the pause write's recording of a batch awaiting approval;
+  5. the `started` record;
+  6. the `finished` record;
+  7. the row's removal with the TOOL message;
+  8. the pause update's atomicity;
+  9. the key's stability, recomputed from the stored position;
+  10. the key's distinctness;
+  11. the key's delivery to MCP calls;
+  12. the `idempotent` comparison on resume;
+  13. the outcome-unknown rule for a running turn;
+  14. the terminal decision for a last assistant message;
+  15. compaction's exclusion from turn counting;
+  16. the claim without a pause;
+  17. the `no lease` refusal and `abandon`'s null-lease claim;
+  18. the lapsed-lease condition on `abandon`'s claim;
+  19. `abandon`'s single transaction, its children's cancellation and its workspace removal;
+  20. the `no turn record` refusal;
+  21. `WorkspaceLost` for unprepared calls and the loss's durable record;
+  22. the reaping exemption for a running run's volume, `release` only under a lapsed lease and a dead current owner, and `release` judged by the run row rather than the workspace's label;
+  23. the unknown-cost rule;
+  24. the budget charged from events only;
+  25. the tenancy predicate on listing, recovering and abandoning.
+
+  Each time, the check that the removed subject guards fails.
+
 ## Risks
 
 - **A published history publishes every file ever committed.** Removing a file from the tree does not remove it from history, so an exclusion applied only to the current tree publishes the excluded file anyway. Mitigation: decide what is published per commit, not per tree, before the first push.
@@ -1981,6 +2207,25 @@ found the defects, turned into assertions.
 - **A tracer provider's shutdown can block exit** for up to 30 s behind a blocking exporter. Mitigation: example 13 shuts its provider down with a timeout.
 
 ## Open questions
+
+- Draft 2026-11-25, revised after three read-only reviews (round 1, Fable 5.2: 5 blocking, 14 should-fix, 6 nits; round 2, Sonnet 5.5: 1 blocking, 11 should-fix, 3 nits; round 3, Fable 5.2, narrow: 1 blocking, 4 should-fix, 2 nits; round 4, Sonnet 5.5, narrow re-check: approved, 2 should-fix and 3 nits fixed without a further round under DECISION-c697f36c; every one answered in the revision), for the owner: Phase 6's second increment is specified above as FR-202 to FR-207, NFR-60 to NFR-64 and AC-117 to AC-119, from the owner decisions P6-D20 to P6-D24 (DECISION-62c766a6, DECISION-bf585ac4) and the defaults P6-D25 to P6-D29 proposed with it. Choices beyond the decisions, for the owner:
+  1. **Every tool turn records itself** in `paused_turns`, which gains a `paused` flag rather than being renamed (P6-D25), at the write count NFR-61 gates.
+  2. **The task is written with the run's row,** for every run on Postgres.
+  3. **The key's formula is fixed** (FR-203): run id, assistant message number and call position under a fixed namespace, not the model's `tool_call_id`.
+  4. **A crash makes the cost unknown** for the rest of the run, and the budget is charged only what the events hold (P6-D26).
+  5. **`Runner.recoverable` and `Runner.abandon` are new API.** `abandon` reports every started call `OutcomeUnknown`, since `idempotent` is not stored (P6-D27).
+  6. **Reaping keeps a crashed run's volume** until it is recovered or abandoned, and removes its dead containers (P6-D28).
+  7. **MCP calls carry the key** as request metadata, and `idempotent` joins the manifest's tool entries, compared on resume.
+  8. **A batch awaiting approval is recorded only by the pause write,** so no call that needs approval can run unapproved after a crash.
+  9. **A new provider operation, `release(handle)`,** frees a dead owner's containers and network while keeping the volume.
+  10. **Declared, not closed:**
+     - hooks of a batch being prepared at the crash may run again;
+     - a hook-changed stop reason, a counted re-ask and a `control.failure` are lost at a crash;
+     - an orphaned compaction artifact;
+     - the lease window under suspension;
+     - mixed versions (no previous-version `Runner` on a migrated store);
+     - a provider without `release`;
+     - a run claimed between reaping's query and its `release`.
 
 - Draft 2026-11-12, for the owner: Phase 6's first increment is specified above as FR-191 to FR-201, NFR-55 to NFR-59 and AC-113 to AC-116, from the owner decisions P6-D1 to P6-D12 (DECISION-9b3436d4, DECISION-83b1d80a, DECISION-a52cd804) and the defaults P6-D13 to P6-D19 proposed with it. Choices beyond the decisions, for the owner: the renewer is a daemon thread (P6-D14); a lease-lost run raises `RunLeaseLost` from `result()` and `Runner.run()` rather than gaining a status (amending FR-1 and NFR-17); `Runner.aclose()`, and nothing else, detaches a paused run rather than cancelling it, its handle raising `RunDetached` (owner, after the third review); `decide` and `respond` on an expired interruption now record its `expiry` decision; new API `InterruptionView.owner_live` and the events `RunResumed` and `ToolOutcomeUnknown`; children and orchestrated runs stay process-bound; and the window between a lease check and a call's step 6, and the writes FR-191 leaves unconditioned, are declared, not closed. The first draft's read-only review (9 blocking, 10 should-fix) is answered in DECISION-a52cd804; the second's (4 blocking, 10 should-fix) in DECISION-aad8d41c; the narrow third's (3 blocking, 5 should-fix, all in the detach rule) in the revision recorded after it.
 

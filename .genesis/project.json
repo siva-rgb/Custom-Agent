@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-11-25T08:23:25.800Z"
+    "updated_at": "2026-11-25T11:20:43.573Z"
   },
   "policy": {
     "ponytail": "full",
@@ -24,18 +24,18 @@
   },
   "lifecycle": {
     "phase": "build",
-    "status": "ready",
-    "active_task": null,
+    "status": "active",
+    "active_task": "M59-turn-record",
     "blocker": null,
-    "next_action": "Add the next approved implementation task."
+    "next_action": "Run the task pre-flight."
   },
   "commands": {},
   "workflow": {
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-11-25T07:55:45.066Z",
-      "source_hash": "5a4d6e8f31360cd77918d09dc95c64b3c36e234d9f2f06e529150ebab1364e46",
+      "at": "2026-11-25T09:44:26.188Z",
+      "source_hash": "158868c0da4d5d9a4f5cdafe7928f831928b09186ba4176fd8bc357d04dd8bec",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -57,6 +57,9 @@
         "AC-114",
         "AC-115",
         "AC-116",
+        "AC-117",
+        "AC-118",
+        "AC-119",
         "AC-12",
         "AC-13",
         "AC-14",
@@ -268,6 +271,12 @@
         "FR-20",
         "FR-200",
         "FR-201",
+        "FR-202",
+        "FR-203",
+        "FR-204",
+        "FR-205",
+        "FR-206",
+        "FR-207",
         "FR-21",
         "FR-22",
         "FR-23",
@@ -410,20 +419,25 @@
         "NFR-58",
         "NFR-59",
         "NFR-6",
+        "NFR-60",
+        "NFR-61",
+        "NFR-62",
+        "NFR-63",
+        "NFR-64",
         "NFR-7",
         "NFR-8",
         "NFR-9"
       ]
     },
     "plan_check": {
-      "at": "2026-11-25T07:59:28.301Z",
-      "source_hash": "9277329a47ea170ef3652b00f88fc0d832e50b106e5c273fb14a58eebadb7b58"
+      "at": "2026-11-25T10:07:27.791Z",
+      "source_hash": "59d90f46eef2c7fd947db0eef6899623f0d801283d5b4ed6021556d80693c2bc"
     },
     "plan_approval": {
       "human": "siva-rgb (owner)",
-      "reason": "Re-approved after the M58 spec re-approval; the 64 tasks are unchanged, M58 done.",
-      "at": "2026-11-25T08:23:25.800Z",
-      "source_hash": "9277329a47ea170ef3652b00f88fc0d832e50b106e5c273fb14a58eebadb7b58"
+      "reason": "Phase 6 increment 2 planned: M59-turn-record, M60-crash-recovery, M61-recovery-contention, each high risk with full regression and Docker gates (DECISION-d560656e).",
+      "at": "2026-11-25T11:20:43.572Z",
+      "source_hash": "59d90f46eef2c7fd947db0eef6899623f0d801283d5b4ed6021556d80693c2bc"
     }
   },
   "artifacts": [
@@ -453,6 +467,9 @@
         "AC-114",
         "AC-115",
         "AC-116",
+        "AC-117",
+        "AC-118",
+        "AC-119",
         "AC-12",
         "AC-13",
         "AC-14",
@@ -664,6 +681,12 @@
         "FR-20",
         "FR-200",
         "FR-201",
+        "FR-202",
+        "FR-203",
+        "FR-204",
+        "FR-205",
+        "FR-206",
+        "FR-207",
         "FR-21",
         "FR-22",
         "FR-23",
@@ -806,16 +829,21 @@
         "NFR-58",
         "NFR-59",
         "NFR-6",
+        "NFR-60",
+        "NFR-61",
+        "NFR-62",
+        "NFR-63",
+        "NFR-64",
         "NFR-7",
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "5a4d6e8f31360cd77918d09dc95c64b3c36e234d9f2f06e529150ebab1364e46",
+      "source_hash": "158868c0da4d5d9a4f5cdafe7928f831928b09186ba4176fd8bc357d04dd8bec",
       "approval": {
         "human": "siva-rgb (owner)",
-        "reason": "Re-approved after M58: AC-116 gains the 22nd removal (spend carried into the rebuilt budget, DECISION-81d3a8a6) and the test-impact list gains M57's three entries.",
-        "at": "2026-11-25T07:59:28.087Z",
-        "source_hash": "5a4d6e8f31360cd77918d09dc95c64b3c36e234d9f2f06e529150ebab1364e46"
+        "reason": "Phase 6 increment 2 (crash recovery with idempotency keys) approved: FR-202 to FR-207, NFR-60 to NFR-64, AC-117 to AC-119, decisions P6-D20 to P6-D29, after four read-only review rounds (last approved, nothing blocking).",
+        "at": "2026-11-25T10:06:58.613Z",
+        "source_hash": "158868c0da4d5d9a4f5cdafe7928f831928b09186ba4176fd8bc357d04dd8bec"
       }
     }
   ],
@@ -3159,6 +3187,22 @@
       "status": "accepted",
       "source": "scripts/48_durable_contention.py; M58 Docker gate 2026-11-24",
       "recorded_at": "2026-11-25T07:12:37.788Z"
+    },
+    {
+      "id": "DECISION-62c766a6",
+      "title": "Phase 6 finishes in three increments",
+      "text": "Owner, 2026-11-25, after M58: Phase 6 has three increments. Increment 2 is crash recovery of a run that was running at a crash, with the idempotency keys it needs so a recovered call is not repeated; increment 3 is replay. Each ends with its own contention example as exit signal. Amends P6-D1, which put all three in increment 2; SPEC.md's P6-D1 row and the Phase 6 out-of-scope lines change with increment 2's draft.",
+      "status": "accepted",
+      "source": "owner (siva-rgb), chat 2026-11-25",
+      "recorded_at": "2026-11-25T08:25:22.948Z"
+    },
+    {
+      "id": "DECISION-bf585ac4",
+      "title": "Phase 6 increment 2: owner choices",
+      "text": "Owner, 2026-11-25: (1) Trigger: explicit Runner.resume(run_id, agent, config) on a running run whose lease lapsed, the same call as increment 1, with a listing of recoverable runs in a tenancy; no automatic sweep. (2) Resume point: the last stored step; a model call in flight at the crash is made again (no side effects) and its lost spend recorded unknown; finished tool calls are never re-run. (3) Idempotency keys: each tool call gets a stable key derived from the run and tool call, passed to the tool; a tool declared idempotent is re-run with the same key on recovery, any other started call stays OutcomeUnknown (P6-D3). No SDK result cache. (4) Scope: top-level runs on Postgres only; a running child is cancelled as P6-D18; runs with a plan or a caller's budget_lease stay unrecoverable.",
+      "status": "accepted",
+      "source": "owner (siva-rgb), chat 2026-11-25",
+      "recorded_at": "2026-11-25T08:33:31.436Z"
     }
   ],
   "knowledge": [
@@ -4639,9 +4683,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb (owner)",
-            "reason": "Re-approved after M58: AC-116 gains the 22nd removal (spend carried into the rebuilt budget, DECISION-81d3a8a6) and the test-impact list gains M57's three entries.",
-            "source_hash": "e75109046bd911bc7f4490f3a0aa82d4b23faedeb20103634b75c02dd4ff0717",
-            "observed_at": "2026-11-25T07:59:28.087Z"
+            "reason": "Phase 6 increment 2 (crash recovery with idempotency keys) approved: FR-202 to FR-207, NFR-60 to NFR-64, AC-117 to AC-119, decisions P6-D20 to P6-D29, after four read-only review rounds (last approved, nothing blocking).",
+            "source_hash": "0d3689e22def714c8aea6035f8564fd6e987d2f2e0156e9c38a0140e155d8bba",
+            "observed_at": "2026-11-25T10:06:58.613Z"
           }
         }
       ],
@@ -4651,7 +4695,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-11-25T07:59:28.087Z"
+      "updated_at": "2026-11-25T10:06:58.613Z"
     },
     {
       "id": "M1-primitives",
@@ -8831,6 +8875,172 @@
       "limitations": [],
       "created_at": "2026-11-13T07:21:21.087Z",
       "updated_at": "2026-11-25T07:12:25.237Z"
+    },
+    {
+      "id": "M59-turn-record",
+      "outcome": "Every tool turn of a recoverable run records its task, assistant message, prepared, started and finished calls as it happens, a batch awaiting approval only with its pause, and every tool call carries a stable idempotency key, MCP calls included",
+      "state": "active",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [],
+      "requirements": [
+        "FR-202",
+        "FR-203",
+        "AC-117",
+        "NFR-60",
+        "NFR-61",
+        "NFR-64"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_turn_record.py tests/test_idempotency_keys.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-11-25T10:07:27.169Z",
+      "updated_at": "2026-11-25T10:07:27.170Z"
+    },
+    {
+      "id": "M60-crash-recovery",
+      "outcome": "A top-level run killed while running is listed recoverable and resumed by another process from its last stored step, repeating no side effect but idempotent calls with their keys, or abandoned in one transaction, its workspace kept and its dead containers released (example 49)",
+      "state": "queued",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [
+        "M59-turn-record"
+      ],
+      "requirements": [
+        "FR-204",
+        "FR-205",
+        "FR-206",
+        "AC-118",
+        "NFR-61",
+        "NFR-62",
+        "NFR-63"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_crash_recovery.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-11-25T10:07:27.369Z",
+      "updated_at": "2026-11-25T10:07:27.370Z"
+    },
+    {
+      "id": "M61-recovery-contention",
+      "outcome": "General agents of two tenancies in several processes, killed at random while running, paused and recovering, are each recovered exactly once or abandoned once with nothing repeated or crossed, Phase 6 increment 2 exit signal",
+      "state": "queued",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [
+        "M60-crash-recovery"
+      ],
+      "requirements": [
+        "FR-207",
+        "AC-119",
+        "NFR-60",
+        "NFR-62",
+        "NFR-63"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_recovery_contention.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-11-25T10:07:27.582Z",
+      "updated_at": "2026-11-25T10:07:27.583Z"
     }
   ],
   "learning_proposals": [],
