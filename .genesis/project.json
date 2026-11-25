@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-11-18T06:54:19.396Z"
+    "updated_at": "2026-11-25T08:23:25.800Z"
   },
   "policy": {
     "ponytail": "full",
@@ -24,18 +24,18 @@
   },
   "lifecycle": {
     "phase": "build",
-    "status": "active",
-    "active_task": "M58-durable-contention",
+    "status": "ready",
+    "active_task": null,
     "blocker": null,
-    "next_action": "Run the task pre-flight."
+    "next_action": "Add the next approved implementation task."
   },
   "commands": {},
   "workflow": {
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-11-17T05:13:30.271Z",
-      "source_hash": "41548270d70033014bd0af2d1a2eba77fc8d89108583eaa2e2020d6293b3ad3c",
+      "at": "2026-11-25T07:55:45.066Z",
+      "source_hash": "5a4d6e8f31360cd77918d09dc95c64b3c36e234d9f2f06e529150ebab1364e46",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -416,13 +416,13 @@
       ]
     },
     "plan_check": {
-      "at": "2026-11-17T05:20:02.924Z",
+      "at": "2026-11-25T07:59:28.301Z",
       "source_hash": "9277329a47ea170ef3652b00f88fc0d832e50b106e5c273fb14a58eebadb7b58"
     },
     "plan_approval": {
       "human": "siva-rgb (owner)",
-      "reason": "M57 batched amendment re-approved with the spec; M57 continues",
-      "at": "2026-11-17T05:20:03.176Z",
+      "reason": "Re-approved after the M58 spec re-approval; the 64 tasks are unchanged, M58 done.",
+      "at": "2026-11-25T08:23:25.800Z",
       "source_hash": "9277329a47ea170ef3652b00f88fc0d832e50b106e5c273fb14a58eebadb7b58"
     }
   },
@@ -810,12 +810,12 @@
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "41548270d70033014bd0af2d1a2eba77fc8d89108583eaa2e2020d6293b3ad3c",
+      "source_hash": "5a4d6e8f31360cd77918d09dc95c64b3c36e234d9f2f06e529150ebab1364e46",
       "approval": {
         "human": "siva-rgb (owner)",
-        "reason": "M57 batched amendment: NFR-55 spy-test entry, FR-197 rebuilt spend per DECISION-23552895, AC-115 aligned",
-        "at": "2026-11-17T05:20:02.614Z",
-        "source_hash": "41548270d70033014bd0af2d1a2eba77fc8d89108583eaa2e2020d6293b3ad3c"
+        "reason": "Re-approved after M58: AC-116 gains the 22nd removal (spend carried into the rebuilt budget, DECISION-81d3a8a6) and the test-impact list gains M57's three entries.",
+        "at": "2026-11-25T07:59:28.087Z",
+        "source_hash": "5a4d6e8f31360cd77918d09dc95c64b3c36e234d9f2f06e529150ebab1364e46"
       }
     }
   ],
@@ -3079,6 +3079,86 @@
       "status": "accepted",
       "source": "M57 gate evidence 2026-11-17",
       "recorded_at": "2026-11-17T15:15:45.269Z"
+    },
+    {
+      "id": "DECISION-77da1713",
+      "title": "Example 48's general agents hold claim leases through fetch_url",
+      "text": "M58 pre-flight, owner's choice: FR-201's processes killed while a claim lease is held use the built-in fetch_url added to each general agent's tools, pointed at a slow page server the example runs on 127.0.0.1. A fetch holds the page's claim lease while it runs; a process killed mid-fetch leaves a dead holder's lease, another process's fetch of the same page waits and takes the key after it lapses, and the dead holder's stale write is refused ClaimLeaseLost. Chosen over record_claim (its lease spans only a short store write) and a ClaimLock held beside the agent (not the agent's own work).",
+      "status": "accepted",
+      "source": "Owner (siva-rgb), M58 pre-flight, 2026-11-18",
+      "recorded_at": "2026-11-18T08:25:15.118Z"
+    },
+    {
+      "id": "DECISION-31fda5a4",
+      "title": "AC-116: three safeguards another covers are removed with their cover",
+      "text": "M58, owner's choice: three of AC-116's 21 removals never fail example 48's check alone, because another safeguard always catches the fault first. Each test removes the safeguard together with the one covering it, as M55 isolated the step-6 check by writing its events unowned, so the check then fails and shows the safeguard is the last defence: (1) the lease check before a call's step 6, with the run's other owned writes before step 6 (events, paused turn marks); (2) aclose()'s workspace exemption, with the closing sweep's keeping of a resumable run's workspace; (3) the renewer dropping a detached run, with the run's task ending at once (a closed run whose task outlives the detach). The pairings are listed in the review brief. No SPEC change.",
+      "status": "accepted",
+      "source": "Owner (siva-rgb), M58, 2026-11-18",
+      "recorded_at": "2026-11-18T10:26:52.210Z"
+    },
+    {
+      "id": "DECISION-ed7b1128",
+      "title": "M58 mutation survivors: pin each clause of example 48's checks",
+      "text": "The M58 mutation run weakened 44 clauses of example 48's checks; 31 survived. Most were overlap (a removal trips two clauses of one check); five clauses fired under no removal (a command run twice, the live owner kept, the replaced run stopped, a fetch before the dead holder's lease lapsed, a foreign decide), and 'ran twice' can fire only on Docker, where a resumed run's workspace is reattached. Owner's choice: each surviving clause gets one fast test that feeds the checks a recorded witness breaking only that clause, so every mutant has a killer; the started record's removal also runs on Docker so 'ran twice' is shown where it can happen. Separately repaired: a check that found a problem reports FAIL, never 'not exercised' (checks 2, 3 and 5 reported None).",
+      "status": "accepted",
+      "source": "owner (siva-rgb), AskUserQuestion 2026-11-19",
+      "recorded_at": "2026-11-19T03:46:02.229Z"
+    },
+    {
+      "id": "DECISION-1450acad",
+      "title": "M58 pre-review: example 48 shows the claim wait and a run stopped at its ceiling",
+      "text": "Pre-review F2 (Opus): the resumed fetch starts only after the run lease lapses, which the claim lease does in the same tick, so check 5 never showed a process waiting on a dead holder's key. Owner: right after the fetch owner is killed, a live run of the same tenancy and project fetches the same page while the dead lease is unexpired; check 5 requires that it waited and that its request reached the page server only after the dead holder's lease expired, by the database's clock. Pre-review (Sonnet) finding 4: no run came near the 1 USD ceiling, so check 6's ceiling half could never fail. Owner: one stopped kind gets a ceiling a few calls above its pre-pause spend and a model that keeps calling after resume, so its resumed run ends budget-exceeded within one call per agent of the ceiling, and check 6 requires that ending.",
+      "status": "accepted",
+      "source": "owner (siva-rgb), AskUserQuestion 2026-11-19, M58 pre-reviews",
+      "recorded_at": "2026-11-19T09:43:09.943Z"
+    },
+    {
+      "id": "DECISION-a8136b39",
+      "title": "M58 pre-review round 2: the runaway's spend and the waiter's own event",
+      "text": "Pre-review round 2 (Opus S1): check 6's bound, ceiling plus one call per agent (0.012 for the runaway and its child), passes a budget reset at resume as well as one carried over. Owner: for the runaway only, total spend must be at most the ceiling plus one call, since its child's call ends before its last call; other kinds keep one call per agent. Opus N3: check 5 judged the page's second request, which may be the resumed fetch run's. Owner: check 5 judges the waiter's own claim event, the one carrying its FR-95 wait record, stamped after the dead lease's expiry by the database's clock, and, where the waiter fetched itself, its request after the expiry too; it holds whichever run took the key first.",
+      "status": "accepted",
+      "source": "owner (siva-rgb), AskUserQuestion 2026-11-19, M58 pre-review round 2",
+      "recorded_at": "2026-11-19T15:59:03.160Z"
+    },
+    {
+      "id": "DECISION-00df59c9",
+      "title": "M58 check 5: the waiter judged by the database's clock, through whose request was second",
+      "text": "Amends DECISION-a8136b39's check 5 half. run_events.timestamp is written from the app's clock, so the waiter's own event cannot be compared with the dead lease's expiry by the database's clock. Owner: check 5 attributes the page's second request from the waiter's FR-95 record -- took_result false, the waiter's own request; took_result true, the request of the run whose result it took -- and requires that request after the dead holder's lease expiry by the page server's database-clock stamp; the waiter must have waited and completed.",
+      "status": "accepted",
+      "source": "owner (siva-rgb), AskUserQuestion 2026-11-19, M58 pre-review round 2",
+      "recorded_at": "2026-11-19T16:04:14.953Z"
+    },
+    {
+      "id": "DECISION-feb09ec7",
+      "title": "M58 kill moments drawn from the seed, where safe",
+      "text": "Owner, 2026-11-20, on M58 round 1 finding 5 (Fable 5.2): example 48 kills each process at the first observable moment of its state, and the seed chooses only which process gets which stop, so FR-201's 'killed at random points' was met only in assignment. Repair in M58: each kill waits a seeded random delay inside its state before it fires, wherever the state lasts long enough for the delay; the atomic-pause kill stays immediate, because its removal needs the kill between the pause's writes, and that exception is declared. FR-201 is kept as written.",
+      "status": "accepted",
+      "source": "M58 round 1 review, finding 5; owner's answer 2026-11-20",
+      "recorded_at": "2026-11-20T11:27:26.807Z"
+    },
+    {
+      "id": "DECISION-81d3a8a6",
+      "title": "M58 adds a 22nd removal: the spend carried into the rebuilt budget",
+      "text": "Owner, 2026-11-20, on M58 round 1's smaller note that check 6 (spend after resume continues from before, within one call per running agent of its ceiling) has no removal in AC-116. Repair in M58: a removal takes away FR-197's charging of the run's stored spend to its rebuilt budget on resume (Runner._rebuilt's budget_lease.charge calls), and check 6 must fail on it for its own reason. AC-116's list gains this subject (21 to 22); SPEC.md is re-approved after M58 closes.",
+      "status": "accepted",
+      "source": "M58 round 1 review, smaller notes; owner's answer 2026-11-20",
+      "recorded_at": "2026-11-20T11:27:28.520Z"
+    },
+    {
+      "id": "DECISION-d560656e",
+      "title": "Faster milestones: proof before gates, replayed mutation, test-impact gates",
+      "text": "Owner, 2026-11-20, asking for faster milestone completion (M58 took days). (1) Order: every check-heavy step (pins, mutation, Docker loops) runs before the gates, and the gates run once, at the end; a repair after the gates reruns them. (2) Mutation replays a saved recording of the example in a copy outside the repository, seconds per mutant, instead of rerunning the example for each. (3) From M59, for a task that changes no file under agentsdk/: its regression gate runs the test files that import or name the changed files, plus tests/test_distribution.py and the examples' tests, not the whole suite; its docker gate runs only the task's own Docker tests. The full suite and the full Docker list run in every task that changes SDK code and at each increment's exit. M58's gates stay as approved, since the CLI cannot change an existing task's gates.",
+      "status": "accepted",
+      "source": "Owner's answer 2026-11-20, M58 round 1 repair",
+      "recorded_at": "2026-11-20T11:54:16.996Z"
+    },
+    {
+      "id": "DECISION-5a51c4c3",
+      "title": "M58: example 48 withholds the killed pause until noted",
+      "text": "On Docker a resumer does not resume its tenancy's killed paused run (work.noting) while its pauses read as owner-live and it has not yet noted; otherwise the owner's lease could lapse between the read and the resume, the run be taken unnoted, and check 7 go unexercised (gate failure seed 481). Live-owner runs are unaffected, keeping check 3's live-lease refusals. Proven by forcing the race: old script check 7 None, new passes.",
+      "status": "accepted",
+      "source": "scripts/48_durable_contention.py; M58 Docker gate 2026-11-24",
+      "recorded_at": "2026-11-25T07:12:37.788Z"
     }
   ],
   "knowledge": [
@@ -4513,6 +4593,30 @@
       "source": "M57 round 1 Fable 5.2 verdict 2026-11-17; .genesis/evidence/M57-durable-resume-*.json",
       "tags": [],
       "recorded_at": "2026-11-18T05:39:22.683Z"
+    },
+    {
+      "id": "KNOWLEDGE-c92a198b",
+      "title": "M58: a cancel during a pause's announcement left it undecided",
+      "text": "AgentLoop._approved added recorded pauses to approvals only after the ApprovalRequested emits, so a cancel landing in an emit found expires_at None and decided nothing; a resumed turn cancelled mid-read left later pending interruptions undecided. Fix: approvals updated right after append_pause and per item; _cancel_approvals also decides each of resumed.pending. Tests in tests/test_durable_resume.py fail on the old loop.py.",
+      "source": "agentsdk/loop.py; M58 regression gate failure 2026-11-24",
+      "tags": [],
+      "recorded_at": "2026-11-25T07:12:37.188Z"
+    },
+    {
+      "id": "KNOWLEDGE-fc6415b7",
+      "title": "M58: RunControl.store lost unmarked cancels",
+      "text": "store() shields and absorbs cancels, relying on requested/lease_lost and the next checkpoint. A cancel nobody marked (asyncio.run shutdown, task.cancel) had no checkpoint, so the run waited forever (about 1 in 1000). Fix: after the write lands, an absorbed cancel with neither flag set is re-raised. Found by in-session repetition with an asyncio task-dump watchdog; 2400/2400 after.",
+      "source": "agentsdk/handle.py; tests/test_run_leases.py",
+      "tags": [],
+      "recorded_at": "2026-11-25T07:12:37.368Z"
+    },
+    {
+      "id": "KNOWLEDGE-6f6cc19c",
+      "title": "M58: docker volume inspect fails the batch on one removed volume",
+      "text": "docker volume inspect a b exits 1 when one volume is gone but still prints the others; list_owned raised WorkspaceUnavailable and a Runner's whole reaping failed while another Runner removed a volume. Fix: parse stdout regardless of exit code, as for containers.",
+      "source": "agentsdk/workspace/docker.py; tests/test_docker_provider.py",
+      "tags": [],
+      "recorded_at": "2026-11-25T07:12:37.596Z"
     }
   ],
   "tasks": [
@@ -4535,9 +4639,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb (owner)",
-            "reason": "M57 batched amendment: NFR-55 spy-test entry, FR-197 rebuilt spend per DECISION-23552895, AC-115 aligned",
-            "source_hash": "57f34719401a573aef6828a53b236246029fead9384fd6d2efd2eaf2420b89ba",
-            "observed_at": "2026-11-17T05:20:02.614Z"
+            "reason": "Re-approved after M58: AC-116 gains the 22nd removal (spend carried into the rebuilt budget, DECISION-81d3a8a6) and the test-impact list gains M57's three entries.",
+            "source_hash": "e75109046bd911bc7f4490f3a0aa82d4b23faedeb20103634b75c02dd4ff0717",
+            "observed_at": "2026-11-25T07:59:28.087Z"
           }
         }
       ],
@@ -4547,7 +4651,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-11-17T05:20:02.614Z"
+      "updated_at": "2026-11-25T07:59:28.087Z"
     },
     {
       "id": "M1-primitives",
@@ -8657,7 +8761,7 @@
     {
       "id": "M58-durable-contention",
       "outcome": "General agents of two tenancies in several processes, killed at random while paused, holding claim leases and renewing, are each resumed exactly once with nothing repeated or crossed, Phase 6 increment 1 exit signal",
-      "state": "active",
+      "state": "done",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -8675,29 +8779,49 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_durable_contention.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M58-durable-contention-unit.json",
+            "source_hash": "e75109046bd911bc7f4490f3a0aa82d4b23faedeb20103634b75c02dd4ff0717",
+            "hash": "bbeb8dd9cbc7421c90de8ae0a96e2465df387700ef4edf1bf4d046be12d31264",
+            "observed_at": "2026-11-25T03:24:41.192Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M58-durable-contention-regression.json",
+            "source_hash": "e75109046bd911bc7f4490f3a0aa82d4b23faedeb20103634b75c02dd4ff0717",
+            "hash": "e6a03f0d0017a9fb66245b9ccb06c7121d5b3d77694cdb32256ac2a0a64c95e1",
+            "observed_at": "2026-11-25T05:05:11.665Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M58-durable-contention-docker.json",
+            "source_hash": "e75109046bd911bc7f4490f3a0aa82d4b23faedeb20103634b75c02dd4ff0717",
+            "hash": "5f5aa233afc7b4e44d4ff8b88db7a7f21150def4960daf5ce9746c6c7ec418b4",
+            "observed_at": "2026-11-25T07:11:01.266Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "Re-approved under DECISION-c697f36c after post-review repairs: three SDK fixes (loop.py cancel decides recorded/pending interruptions, handle.py obeys unmarked absorbed cancels, docker.py volume inspect tolerates a removed volume) each with an old-code-failing test, and example 48's noted-reap race fix proven by forcing the race; unit 130, regression 4247, docker 235 passed on source hash e75109046bd9.",
+            "source_hash": "e75109046bd911bc7f4490f3a0aa82d4b23faedeb20103634b75c02dd4ff0717",
+            "observed_at": "2026-11-25T07:12:19.267Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -8706,7 +8830,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-13T07:21:21.087Z",
-      "updated_at": "2026-11-13T07:21:21.088Z"
+      "updated_at": "2026-11-25T07:12:25.237Z"
     }
   ],
   "learning_proposals": [],
@@ -10952,18 +11076,45 @@
       "human": "siva-rgb (owner)",
       "reason": "...",
       "revision": null
+    },
+    {
+      "id": "acf18d27-091a-4b16-b32e-93e91900291d",
+      "at": "2026-11-18T07:00:05.154Z",
+      "action": "requeue",
+      "task": "M58-durable-contention",
+      "human": null,
+      "reason": "Owner's choice: amend NFR-55 to name M57's three edits to existing tests and examples before M58 starts",
+      "revision": null
+    },
+    {
+      "id": "628068b8-bdf7-46c5-a8f0-fd4737aefedd",
+      "at": "2026-11-20T10:57:33.784Z",
+      "action": "approve",
+      "task": "M58-durable-contention",
+      "human": "Fable 5.2 independent L4 reviewer (M58 round 1)",
+      "reason": "Approve, nothing blocking, at source hash 666123a3...bf21; the review left the tree byte-identical. Example 48 held all eight checks in every unmodified run of mine: FakeProvider seeds 1 2 3 7 11 12 13 14 15, seed 7 quoting, three fixture recordings, and Docker seeds 480 and 481. All 20 FakeProvider removals and both Docker removals failed the check that names them for their own reason, none only by a NeverCame, the ceiling or a crash. The three cover-only controls and three subject-only arms agree with DECISION-31fda5a4. Three live violation controls of my own (budget begun again at resume, usage not carried, finished results lost) failed checks 6, 6 and 3. 92 clause mutants on a copy outside the repository: 66 killed, 26 survived, and no path found where a check is True without its subject; each of the 59 pins killed at least one mutant; O-F1 broken, its test fails. Non-blocking findings, to repair in M58 under DECISION-c697f36c: (1) the pin -no live owner waited on the shared key- fails on a valid witness whenever the first-listed shared owner is the one that waited, because any() stops before the second read is recorded; reproduced at seed 7 under load and every time at seed 2. (2) 17 live clauses have no killer in any test, among them the first half of check 3 (earlier results survive, in position) and OutcomeUnknown for the closed and child kinds; 5 more conditions are redundant. (3) Under the started-record removal the kill-point detector reads the removed record, so the Docker ran-twice clause rests on a 60 s wait expiring just before a 60 s command ends. (4) The report and exit code of example 48 on Postgres are untested. (5) The moment of each kill within its state is not drawn from the seed. Smaller notes are in the review report.",
+      "revision": null
+    },
+    {
+      "id": "10dc9263-25b4-4a4d-a20c-a9c04e260d8f",
+      "at": "2026-11-25T07:12:19.267Z",
+      "action": "approve",
+      "task": "M58-durable-contention",
+      "human": "siva-rgb (owner)",
+      "reason": "Re-approved under DECISION-c697f36c after post-review repairs: three SDK fixes (loop.py cancel decides recorded/pending interruptions, handle.py obeys unmarked absorbed cancels, docker.py volume inspect tolerates a removed volume) each with an old-code-failing test, and example 48's noted-reap race fix proven by forcing the race; unit 130, regression 4247, docker 235 passed on source hash e75109046bd9.",
+      "revision": null
     }
   ],
   "discovery": null,
   "checkpoint": {
-    "at": "2026-11-16T12:15:31.553Z",
+    "at": "2026-11-25T07:12:38.000Z",
     "revision": {
-      "commit": "aca66f55c9aedb85cdda61db0b704535582adeaf",
+      "commit": "51cbfe080fc28b72bebd6721d9451a3f11fbca95",
       "dirty": true,
-      "source_hash": "131ad5a2c6862aaf92289f7f318ba437be06252e6c8b2710d9da00d70815c2a0"
+      "source_hash": "e75109046bd911bc7f4490f3a0aa82d4b23faedeb20103634b75c02dd4ff0717"
     },
-    "active_task": "M57-durable-resume",
-    "next_action": "Run the task pre-flight."
+    "active_task": null,
+    "next_action": "Review completed work and choose the next bounded outcome."
   },
   "legacy": null
 }

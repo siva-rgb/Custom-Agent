@@ -1,0 +1,22 @@
+{
+  "task": "M58-durable-contention",
+  "gate": "docker",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py -m docker -q -p no:cacheprovider",
+  "started_at": "2026-11-25T05:05:11.857Z",
+  "observed_at": "2026-11-25T07:11:01.266Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "........................................................................ [ 30%]\r\n........................................................................ [ 61%]\r\n........................................................................ [ 91%]\r\n...................                                                      [100%]\r\n235 passed, 1632 deselected in 7548.46s (2:05:48)\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "51cbfe080fc28b72bebd6721d9451a3f11fbca95",
+    "dirty": true
+  },
+  "source_hash": "e75109046bd911bc7f4490f3a0aa82d4b23faedeb20103634b75c02dd4ff0717",
+  "environment": {
+    "node": "v20.10.0",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "5f5aa233afc7b4e44d4ff8b88db7a7f21150def4960daf5ce9746c6c7ec418b4"
+}

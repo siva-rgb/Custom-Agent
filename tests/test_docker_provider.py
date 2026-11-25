@@ -191,6 +191,30 @@ async def test_an_unreachable_daemon_is_named_as_such_not_as_a_missing_image(mon
     assert asked == ["version"]
 
 
+async def test_a_volume_removed_between_its_listing_and_its_inspection_leaves_the_others_listed(monkeypatch):
+    """FR-151 (M58 Docker gate): a run ending in one process while another Runner reaps removes a
+    volume after `volume ls` printed it. `volume inspect` then exits 1 and still prints the others,
+    which are listed -- the failure used to fail the whole listing, and so the whole reaping."""
+    provider = DockerProvider()
+    kept, gone = str(uuid.uuid4()), str(uuid.uuid4())
+    labels = {"agentsdk.workspace": kept, "agentsdk.run": "r", "agentsdk.owner": "o"}
+    asked = []
+
+    async def cli(*args, **kwargs):
+        asked.append(args[:2])
+        if args[:2] == ("volume", "ls"):
+            return 0, f"{dk.volume_name(kept)}\n{dk.volume_name(gone)}\n".encode(), b""
+        if args[:2] == ("volume", "inspect"):
+            assert set(args[2:]) == {dk.volume_name(kept), dk.volume_name(gone)}
+            return 1, json.dumps([{"Name": dk.volume_name(kept), "Labels": labels}]).encode(), b"no such volume"
+        return 0, b"", b""  # no containers, no networks
+
+    monkeypatch.setattr(provider, "_cli", cli)
+    [handle] = await provider.list_owned({})
+    assert handle.workspace_id == kept and dict(handle.labels) == labels
+    assert ("volume", "inspect") in asked
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows' command-line limit (pre-review P4)")
 async def test_an_argv_past_the_command_line_limit_is_the_commands_failure_not_dockers():
     provider = DockerProvider(docker="agentsdk-no-such-docker-cli")

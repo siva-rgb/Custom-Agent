@@ -1184,10 +1184,13 @@ class DockerProvider:
                     orphans.setdefault(workspace_id, found)
         volumes: list[dict[str, Any]] = []
         for start in range(0, len(names), 100):  # each call well inside a command line (pre-review P4)
-            code, out, _ = await self._cli("volume", "inspect", *names[start:start + 100], keep=16 * 2**20)
-            if code != 0:
-                raise WorkspaceUnavailable(f"docker could not inspect volumes (exit {code})")
-            volumes += json.loads(out)
+            # A volume removed since it was listed fails the call, and the others are still printed, as
+            # for containers above (M58: one run ending as another Runner reaped failed the whole reaping).
+            _, out, _ = await self._cli("volume", "inspect", *names[start:start + 100], keep=16 * 2**20)
+            try:
+                volumes += json.loads(out) if out.strip() else []
+            except ValueError:
+                continue  # found again by the next listing
         handles = []
         for volume in volumes:
             found = dict(volume.get("Labels") or {})

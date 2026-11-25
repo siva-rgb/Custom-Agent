@@ -120,7 +120,10 @@ digraph genesis {
   "file:scripts/44_delegation.py" [label="scripts/44_delegation.py",class="file"];
   "file:scripts/45_delegation_contention.py" [label="scripts/45_delegation_contention.py",class="file"];
   "file:scripts/46_leases.py" [label="scripts/46_leases.py",class="file"];
+  "file:scripts/47_durable_pauses.py" [label="scripts/47_durable_pauses.py",class="file"];
+  "file:scripts/48_durable_contention.py" [label="scripts/48_durable_contention.py",class="file"];
   "file:tests/conftest.py" [label="tests/conftest.py",class="file"];
+  "file:tests/durable_removals.py" [label="tests/durable_removals.py",class="file"];
   "file:tests/fixtures/mcp_http_servers.py" [label="tests/fixtures/mcp_http_servers.py",class="file"];
   "file:tests/fixtures/mcp_servers.py" [label="tests/fixtures/mcp_servers.py",class="file"];
   "file:tests/test_adr12_comparison.py" [label="tests/test_adr12_comparison.py",class="file"];
@@ -148,6 +151,8 @@ digraph genesis {
   "file:tests/test_delegation.py" [label="tests/test_delegation.py",class="file"];
   "file:tests/test_distribution.py" [label="tests/test_distribution.py",class="file"];
   "file:tests/test_docker_provider.py" [label="tests/test_docker_provider.py",class="file"];
+  "file:tests/test_durable_contention.py" [label="tests/test_durable_contention.py",class="file"];
+  "file:tests/test_durable_resume.py" [label="tests/test_durable_resume.py",class="file"];
   "file:tests/test_egress.py" [label="tests/test_egress.py",class="file"];
   "file:tests/test_gate_carried.py" [label="tests/test_gate_carried.py",class="file"];
   "file:tests/test_gate_caveats.py" [label="tests/test_gate_caveats.py",class="file"];

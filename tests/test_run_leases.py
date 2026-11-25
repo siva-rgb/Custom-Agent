@@ -427,6 +427,40 @@ def test_a_checkpoint_stops_a_run_taken_over_as_it_stops_one_asked_to():
         control.checkpoint()
 
 
+@pytest.mark.parametrize("mark", [None, "requested", "lease_lost"])
+async def test_a_cancel_absorbed_by_a_store_write_is_obeyed_once_it_lands_unless_the_run_was_marked(mark):
+    """FR-50, M58 regression gate: a write once begun lands; a cancel arriving meanwhile is absorbed
+    only for a run marked to stop at its next checkpoint. One nothing marked -- the loop shutting down,
+    the task cancelled directly -- is raised once the write lands: absorbed, a paused run waited on."""
+    import time
+
+    from agentsdk.handle import RunControl
+
+    loop, control, wrote = asyncio.get_running_loop(), RunControl(), []
+    if mark is not None:
+        setattr(control, mark, True)
+
+    async def body():
+        task = asyncio.current_task()
+
+        def write():
+            loop.call_soon_threadsafe(task.cancel)
+            time.sleep(0.2)  # the cancel reaches the task while this write still runs
+            wrote.append("landed")
+            return "landed"
+
+        return await control.store(write)
+
+    running = asyncio.ensure_future(body())
+    if mark is None:
+        with pytest.raises(asyncio.CancelledError):
+            await running
+    else:
+        assert await running == "landed"
+        assert running.cancelling() == 0  # absorbed: the checkpoint stops it
+    assert wrote == ["landed"]
+
+
 async def test_the_terminal_write_and_a_renewal_touch_only_what_their_owner_still_holds():
     """The store's own guards (M55 mutation run): a terminal write by a replaced owner changes
     nothing and raises RunLeaseLost, and a renewal never restores the lease of a run that ended."""

@@ -608,8 +608,9 @@ class AgentLoop:
         except asyncio.CancelledError:
             if self._control.lease_lost:
                 raise  # FR-191: taken over, so nothing more is written
-            # FR-116, P4-D14: a cancelled wait decides each pending interruption cancel.
-            await self._cancel_approvals(approvals)
+            # FR-116, P4-D14: a cancelled wait decides each pending interruption cancel -- on a resume,
+            # each it found pending too, read or not yet (M58: a cancel mid-read left the rest undecided).
+            await self._cancel_approvals(approvals, resumed)
             try:
                 for index, call in enumerate(tool_calls):
                     if index not in outcomes:
@@ -935,6 +936,9 @@ class AgentLoop:
                 else:
                     self._paused = True
                     paused = dict(zip(staged, stored))
+                    # M58: each recorded one is what a cancel decides, before any further await -- a
+                    # cancel landing in an ApprovalRequested emit below left the turn's pause undecided.
+                    approvals.update(paused)
             for index, item in staged.items():
                 standing = covered.get(item.interruption_id)
                 if self._paused_turns is not None and self._pause_seq is not None:
@@ -952,6 +956,7 @@ class AgentLoop:
                         outcomes[index] = await self._executor.check_failed(prepared[index], describe_exception(exc))
                         continue
                 items[index] = item
+                approvals[index] = item  # M58: recorded, so a cancel from here decides it
                 if standing is not None:
                     decided[index] = standing
                 else:
@@ -1029,23 +1034,27 @@ class AgentLoop:
         if self._emit_top is not None:
             await self._emit_top(event_type, payload, node_id)
 
-    async def _cancel_approvals(self, approvals: dict[int, RunInterruption]) -> None:
+    async def _cancel_approvals(self, approvals: dict[int, RunInterruption], resumed: Any = None) -> None:
         """FR-116: each recorded interruption of the turn not yet decided is decided
-        cancel. A store that refuses leaves it undecided; the cancellation goes on."""
-        if not approvals or self._interruptions is None:
+        cancel, and of a resumed turn each it found pending (M58). A store that refuses --
+        one decided already -- leaves it as it is; the cancellation goes on."""
+        if self._interruptions is None:
             return
         from datetime import datetime, timezone
 
         from .interruptions import InterruptionDecision
 
+        # never recorded: no expiry
+        targets = [(i.interruption_id, i.tenant_id, i.project_id) for i in approvals.values() if i.expires_at is not None]
+        if resumed is not None:
+            known = {t[0] for t in targets}
+            targets += [(i, resumed.tenant_id, resumed.project_id) for i in resumed.pending if i not in known]
         store = self._interruptions()
-        for item in approvals.values():
-            if item.expires_at is None:
-                continue  # never recorded
+        for interruption_id, tenant_id, project_id in targets:
             try:
                 await self._control.store(store.append_decision, InterruptionDecision(
-                    decision_id=str(uuid.uuid4()), interruption_id=item.interruption_id, tenant_id=item.tenant_id,
-                    project_id=item.project_id, decision="reject", source="cancel",
+                    decision_id=str(uuid.uuid4()), interruption_id=interruption_id, tenant_id=tenant_id,
+                    project_id=project_id, decision="reject", source="cancel",
                     decided_at=datetime.now(timezone.utc)), **self._owned())
             except Exception:  # noqa: BLE001 - decided already, or the store refused: the cancellation decides
                 pass

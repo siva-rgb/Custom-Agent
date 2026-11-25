@@ -177,7 +177,14 @@ class RunControl:
                     if future.cancelled():
                         raise
                     absorbed += 1
-            return future.result()
+            result = future.result()
+            if absorbed and not (self.requested or self.lease_lost):
+                # M58: a cancel nothing marked -- the loop shut down, or the task cancelled directly --
+                # has no checkpoint to stop the run, so absorbing it lost it and the run waited on
+                # forever. Obeyed instead, once the write has landed.
+                absorbed = 0
+                raise asyncio.CancelledError()
+            return result
         except Exception as exc:
             from .errors import RunLeaseLost
 

@@ -1853,6 +1853,64 @@ def test_a_paused_run_whose_loop_is_shut_down_without_aclose_ends_cancelled():
     assert paused(found["run_id"]) is None
 
 
+async def test_a_run_cancelled_while_its_recorded_pause_is_announced_decides_it_cancel(monkeypatch):
+    """FR-116 (M58 regression gate): the pause is recorded, then announced; a cancel landing in the
+    ApprovalRequested emit ends the run with the pause decided cancel -- it was left undecided, the
+    turn's waits not yet holding what was recorded."""
+    from agentsdk.events import EventType
+    from agentsdk.loop import AgentLoop
+
+    original, entered = AgentLoop._emit_approval, asyncio.Event()
+
+    async def held(self, event_type, payload, node_id):
+        if event_type == EventType.APPROVAL_REQUESTED:
+            entered.set()
+            await asyncio.Event().wait()  # the cancel lands here
+        return await original(self, event_type, payload, node_id)
+
+    monkeypatch.setattr(AgentLoop, "_emit_approval", held)
+    runner = runner_for("postgres", [plain("ask", ApprovalPolicy.REQUIRE_APPROVAL)], Script([("ask", {}, "c0")]))
+    handle = await runner.start(AGENT, "go", config())
+    await asyncio.wait_for(entered.wait(), 15)
+    assert await asyncio.to_thread(interruption_count, handle.run_id) == 1  # recorded before it is announced
+    handle.cancel("stop")
+    assert (await asyncio.wait_for(handle.result(), 15)).status is RunStatus.CANCELLED
+    assert await asyncio.to_thread(decisions_of, handle.run_id) == [("tool_approval", "reject", "cancel")]
+    await runner.aclose()
+
+
+async def test_a_resume_cancelled_before_it_reads_each_pending_interruption_decides_them_all_cancel(monkeypatch):
+    """FR-116, FR-197 (M58 regression gate sweep): a resumed turn cancelled while it resolves its first
+    paused call -- the second's interruption not yet read -- decides both cancel, not only the one read."""
+    from agentsdk.executor import ToolExecutor
+
+    def tools():
+        return [plain("ask", ApprovalPolicy.REQUIRE_APPROVAL)]
+
+    def script():
+        return Script([("ask", {"x": "1"}, "c1"), ("ask", {"x": "2"}, "c2")])
+
+    first = runner_for("postgres", tools(), script())
+    handle = await first.start(AGENT, "go", config())
+    await pending(first, handle.run_id, count=2)
+    await kill(first, handle)
+    entered = asyncio.Event()
+
+    async def held(self, call, interruption_id=None, request=None):
+        entered.set()
+        await asyncio.Event().wait()  # the first paused call: the cancel lands here
+
+    monkeypatch.setattr(ToolExecutor, "resumed", held)
+    second = runner_for("postgres", tools(), script())
+    resumed = await second.resume(handle.run_id, AGENT, config())
+    await asyncio.wait_for(entered.wait(), 15)
+    resumed.cancel("stop")
+    assert (await asyncio.wait_for(resumed.result(), 15)).status is RunStatus.CANCELLED
+    assert await asyncio.to_thread(decisions_of, handle.run_id) == [("tool_approval", "reject", "cancel")] * 2
+    await second.aclose()
+    await first.aclose()
+
+
 @pytest.mark.parametrize("field", ["instructions_hash", "workspace", "gate_policy", "mcp_servers",
                                    "max_output_tokens", "reasoning_effort", "scheduler_limits", "role_turns"])
 async def test_a_resume_compares_every_other_manifest_field(field):

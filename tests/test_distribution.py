@@ -101,6 +101,8 @@ EXPECTED_EXAMPLES = {
     "46_leases.py",
     # FR-200 (M57, NFR-55): durable pauses.
     "47_durable_pauses.py",
+    # FR-201 (M58, NFR-55): Phase 6 increment 1's exit signal.
+    "48_durable_contention.py",
 }
 
 
