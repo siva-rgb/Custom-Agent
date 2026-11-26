@@ -1,0 +1,22 @@
+{
+  "task": "M59-turn-record",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_turn_record.py tests/test_idempotency_keys.py -q -p no:cacheprovider",
+  "started_at": "2026-11-26T04:24:14.890Z",
+  "observed_at": "2026-11-26T04:25:16.638Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": ".....................................                                    [100%]\r\n37 passed in 60.55s (0:01:00)\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "06b7e94d3eedc0a4ed91f41dadffeadce2d41c88",
+    "dirty": true
+  },
+  "source_hash": "b735cc91b08a322f1a5e33218bed7ea76a78e1508cf5bec92f75587983226215",
+  "environment": {
+    "node": "v20.10.0",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "43d07477a9cc15a0c695afbb3aa444f801fa9bf74f5bfbc0c85aee47d2235417"
+}

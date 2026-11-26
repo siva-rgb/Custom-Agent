@@ -1,0 +1,22 @@
+{
+  "task": "M59-turn-record",
+  "gate": "docker",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py -m docker -q -p no:cacheprovider",
+  "started_at": "2026-11-26T06:15:45.215Z",
+  "observed_at": "2026-11-26T08:29:04.688Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "........................................................................ [ 30%]\r\n........................................................................ [ 61%]\r\n........................................................................ [ 91%]\r\n...................                                                      [100%]\r\n235 passed, 1632 deselected in 7998.05s (2:13:18)\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "06b7e94d3eedc0a4ed91f41dadffeadce2d41c88",
+    "dirty": true
+  },
+  "source_hash": "b735cc91b08a322f1a5e33218bed7ea76a78e1508cf5bec92f75587983226215",
+  "environment": {
+    "node": "v20.10.0",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "8919cfc9d428a9129432bffd44e7881f8b252dca50ba7309511012718c0119ee"
+}

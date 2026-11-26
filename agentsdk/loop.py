@@ -31,7 +31,7 @@ import asyncio
 import dataclasses
 import uuid
 from collections.abc import Callable, Sequence
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any
@@ -39,7 +39,7 @@ from typing import Any
 from .context import ContextAssembler
 from .errors import ModelError, RunLeaseLost, describe_exception
 from .events import EventSink, EventType
-from .executor import PreparedCall, ToolExecutor
+from .executor import CALL_KEY, PreparedCall, ToolExecutor, idempotency_key
 from .handle import RunControl
 from .hooks import HookAction, RuntimeHook
 from .identity import PrincipalContext
@@ -166,6 +166,12 @@ class AgentLoop:
         # write through the run's control); None for every run that writes no paused turn.
         self._paused_turns = paused_turns
         self._pause_seq: int | None = None  # the sequence_no of the turn's assistant message
+        # FR-202 (M59): whether the turn has its paused_turns row, paused or not, so its calls are
+        # marked prepared, started and finished; `_paused` is whether that row is paused.
+        self._recorded = False
+        # FR-203 (M59): the turn's assistant message's number, from which each call's key is made.
+        self._turn_number: int | None = None
+        self._run_id: str | None = None
         self._announced: set[str] = set()  # a resumed turn's decisions already on its stream (FR-197)
         # FR-191 (M55): the run's owner, for the interruptions and decisions it writes as the
         # run, and how it confirms its lease before acting on a decision; None off Postgres.
@@ -222,6 +228,32 @@ class AgentLoop:
         one, so a run off Postgres calls its interruption store exactly as before M55 (NFR-55)."""
         return {} if self._owner is None else {"owner": self._owner}
 
+    @contextmanager
+    def _keyed(self, index: int) -> Any:
+        """FR-203 (M59): the key of the turn's call at `index`, current while it is prepared, run or
+        given a result, so its ToolCalled, its ToolScope and an MCP request carry it."""
+        number = self._turn_number
+        key = None if number is None or self._run_id is None else idempotency_key(self._run_id, number, index)
+        token = CALL_KEY.set(key)
+        try:
+            yield key
+        finally:
+            CALL_KEY.reset(token)
+
+    async def _keyed_call(self, index: int, fn: Any, *args: Any) -> Any:
+        """An executor call for the turn's call at `index`, under its key (FR-203)."""
+        with self._keyed(index):
+            return await fn(*args)
+
+    def _number(self, sequence_no: Any, stored: int) -> int | None:
+        """FR-203: the assistant message's number -- its sequence_no where the store returns one, its
+        1-based place in the history on the SDK's in-memory store, None under any other store."""
+        if isinstance(sequence_no, int) and not isinstance(sequence_no, bool):
+            return sequence_no
+        from .session import InMemorySessionStore, _BoundInMemorySessions
+
+        return stored + 1 if isinstance(self._sessions, (InMemorySessionStore, _BoundInMemorySessions)) else None
+
     @property
     def _paused(self) -> bool:
         """FR-193 (M57): whether the turn has its paused_turns row, kept on the run's control so
@@ -242,6 +274,7 @@ class AgentLoop:
         model_settings: dict[str, Any] | None = None,
         principal_context: PrincipalContext | None = None,
         resume: Any = None,
+        task_stored: bool = False,
     ) -> LoopOutcome:
         # Store calls go to a worker thread (FR-20). SessionStore and
         # EventSink are synchronous protocols and stay that way: making them
@@ -264,8 +297,10 @@ class AgentLoop:
         meter = self._meter if self._meter is not None else RunMeter()
         control = self._control
         store = control.store
+        self._run_id = run_id
         if resume is None:
-            await store(self._sessions.append, run_id, Message(role=Role.USER, content=task))
+            if not task_stored:  # FR-202 (M59): on Postgres the task was written with the run's row
+                await store(self._sessions.append, run_id, Message(role=Role.USER, content=task))
         else:
             # FR-197 (M57): a resumed run first ends its paused turn, then continues from the turn
             # after the last its events record.
@@ -286,6 +321,7 @@ class AgentLoop:
                 for event_type, payload in await self._tools_refresh():
                     await store(self._events.emit, event_type, payload)
             history = await store(self._sessions.history, run_id)
+            stored = len(history)  # FR-203: the messages before this turn's assistant message
             compactor = self._compactor
             if compactor is not None:
                 # FR-78 (M20): measured before the request is built, so a large tool
@@ -300,6 +336,7 @@ class AgentLoop:
                     if failure is not None:
                         return _outcome(meter, None, turn, error=failure)
                     history = await store(self._sessions.history, run_id)
+                    stored = len(history)
                     view = compactor.view(history)
                 history = [message for _, message in view]
             request = self._assembler.build(
@@ -371,20 +408,41 @@ class AgentLoop:
                 self._budget.charge(spent, call_cost)
             if compactor is not None:
                 compactor.reported(spent.prompt_tokens, len(history))
-            await store(
-                self._events.emit,
-                EventType.MODEL_CALLED,
-                self._model_called(turn, request, response, started_at, duration_ms, queued_ms, call_cost),
-            )
-
-            after = self._hook.after_model(response)
+            called = self._model_called(turn, request, response, started_at, duration_ms, queued_ms, call_cost)
+            combined = hasattr(self._sessions, "append_turn")  # FR-202 (M59): the Postgres store
+            if not combined:
+                await store(self._events.emit, EventType.MODEL_CALLED, called)
+                after = self._hook.after_model(response)
+            else:
+                # FR-202, NFR-60 (M59): on Postgres ModelCalled goes with the assistant message, after the
+                # hook; a HALT, or a hook that raises, writes it alone, as the account above requires.
+                try:
+                    after = self._hook.after_model(response)
+                except Exception:
+                    try:
+                        await store(self._events.emit, EventType.MODEL_CALLED, called)
+                    except Exception:  # noqa: BLE001 - the hook's failure, not the event's, ends the run
+                        pass
+                    raise
+                if after.action is HookAction.HALT:
+                    await store(self._events.emit, EventType.MODEL_CALLED, called)
             if after.action is HookAction.HALT:
                 return _outcome(meter, None, turn, error=after.reason or "halted by hook")
             if after.action is HookAction.MODIFY and after.replacement is not None:
                 response = after.replacement
 
-            # FR-196: the Postgres store returns the message's sequence_no, a paused turn's key.
-            self._pause_seq = await store(self._sessions.append, run_id, response.message)
+            if not combined:
+                # FR-196: the Postgres store returns the message's sequence_no, a paused turn's key.
+                self._pause_seq = await store(self._sessions.append, run_id, response.message)
+            else:
+                # FR-202: the message, its turn record when the run is recoverable and its calls will run,
+                # and ModelCalled, at once.
+                record = (self._paused_turns is not None and bool(response.tool_calls)
+                          and response.stop_reason not in _UNFINISHED)
+                self._pause_seq = await store(self._sessions.append_turn, run_id, response.message, record,
+                                              self._events, EventType.MODEL_CALLED, called)
+                self._recorded = record
+            self._turn_number = self._number(self._pause_seq, stored)
 
             unfinished = _UNFINISHED.get(response.stop_reason)
             if unfinished is not None:
@@ -585,6 +643,7 @@ class AgentLoop:
             for position, batch in enumerate(batches):
                 await self._prepare_batch(batch, principal_context, outcomes, prepared, approvals)
                 if not any(index in approvals for index, _ in batch):
+                    await self._record_prepared(batch, outcomes, prepared)
                     await self._run_ready(batch, outcomes, prepared)
                     continue
                 # FR-114, P4-D13: from the first call requiring approval, every call of the
@@ -597,7 +656,7 @@ class AgentLoop:
                     for index, _ in later:
                         decision = decisions.get(index)
                         if decision is not None and decision.decision == "reject" and index not in outcomes:
-                            outcomes[index] = await self._finish(index, await self._executor.rejected(
+                            outcomes[index] = await self._finish(index, await self._keyed_call(index, self._executor.rejected, 
                                 prepared[index], _rejection_text(decision), f"urn:agentsdk:decision:{decision.decision_id}"))
                     # FR-191 (M55): a decision may have been written for another owner, so the
                     # run confirms it still owns itself before each batch's step 6.
@@ -614,7 +673,8 @@ class AgentLoop:
             try:
                 for index, call in enumerate(tool_calls):
                     if index not in outcomes:
-                        outcomes[index] = await self._executor.cancelled(prepared.get(index, call))
+                        with self._keyed(index):
+                            outcomes[index] = await self._executor.cancelled(prepared.get(index, call))
                 await self._append_tool(run_id, _results(outcomes, len(tool_calls)))
             except Exception:  # noqa: BLE001 - the cancellation, not a store failure, decides how the run ends
                 pass
@@ -665,7 +725,8 @@ class AgentLoop:
         control = self._control
         for index, call in batch:
             control.checkpoint()
-            item = await self._executor.prepare(call, principal_context)
+            with self._keyed(index):
+                item = await self._executor.prepare(call, principal_context)
             if isinstance(item, PreparedCall):
                 prepared[index] = item
             elif isinstance(item, ApprovalRequired):
@@ -673,6 +734,31 @@ class AgentLoop:
                 approvals[index] = item.interruption
             else:
                 outcomes[index] = item
+
+    async def _record_prepared(
+        self,
+        batch: list[tuple[int, ToolCall]],
+        outcomes: dict[int, ToolExecutionOutcome],
+        prepared: dict[int, PreparedCall],
+    ) -> None:
+        """FR-202 (M59): a recorded turn's batch, prepared and not awaiting approval, is written --
+        each call's post-hook ToolCall and the result of each refused at steps 1 to 5 -- before any of
+        it reaches step 6. If the write fails, every call of the batch still to run fails, none runs."""
+        if not self._recorded:
+            return
+        ready = {index: prepared[index].tool_call for index, _ in batch if index in prepared and index not in outcomes}
+        refused = {index: outcomes[index].result for index, _ in batch if index in outcomes}
+        if not ready and not refused:
+            return
+        try:
+            await self._control.store(self._paused_turns.prepared, ready, refused)
+        except RunLeaseLost:
+            raise asyncio.CancelledError() from None  # FR-191: taken over, so the run stops writing
+        except Exception as exc:  # noqa: BLE001 - not recorded, so none of the batch runs (NFR-30)
+            self._control.checkpoint()
+            for index in ready:
+                outcomes[index] = await self._keyed_call(index, self._executor.check_failed, prepared[index],
+                                                         describe_exception(exc))
 
     async def _run_ready(
         self,
@@ -698,9 +784,13 @@ class AgentLoop:
         control.checkpoint()
         if len(ready) == 1:
             index = ready[0]
-            outcomes[index] = await self._run_one(index, prepared[index])
+            with self._keyed(index):
+                outcomes[index] = await self._run_one(index, prepared[index])
             return
-        tasks = {index: asyncio.ensure_future(self._run_one(index, prepared[index])) for index in ready}
+        tasks = {}
+        for index in ready:
+            with self._keyed(index):  # FR-203: each task copies its call's key when created
+                tasks[index] = asyncio.ensure_future(self._run_one(index, prepared[index]))
         try:
             await _wait_all_or_cancel(list(tasks.values()))
         finally:
@@ -723,10 +813,13 @@ class AgentLoop:
         pending decisions are awaited as the turn's own wait awaits them; the rest run in issue order."""
         control = self._control
         paused = resumed.paused
-        self._pause_seq, self._paused = paused["sequence_no"], True
+        self._pause_seq, self._paused, self._recorded = paused["sequence_no"], True, True
+        self._turn_number = paused["sequence_no"]  # FR-203: the keys the turn's calls had
         for index, result in paused["finished"].items():
             outcomes[index] = Completed(result=result)
         interruptions = self._interruptions()
+        # FR-203 (M59): the run's MCP tools as its manifest recorded them (`mcp`), not by their names.
+        mcp_tools = set(getattr(resumed, "mcp_tools", ()) or ())
         for index, (call, interruption_id) in sorted(paused["prepared"].items()):
             if index in outcomes:
                 continue
@@ -736,9 +829,18 @@ class AgentLoop:
                                            interruption_id)
                 approvals[index] = view.interruption
                 request = view.interruption.request_payload
-            item = await self._executor.resumed(call, interruption_id, request)
+            # FR-203 (M59): a started MCP call whose tool cannot be resolved again -- not connected, or
+            # blocked -- may have run: resumed reports it OutcomeUnknown, once.
+            unknown = index in paused["started"] and call.name in mcp_tools
+            item = await self._keyed_call(index, self._executor.resumed, call, interruption_id, request, unknown)
             if isinstance(item, PreparedCall):
                 prepared[index] = item
+            elif unknown:
+                outcomes[index] = item
+                approvals.pop(index, None)
+                await control.store(self._events.emit, EventType.TOOL_OUTCOME_UNKNOWN,
+                                    {"tool_call_id": call.id, "tool": call.name})
+                await self._finish(index, outcomes[index])
             else:
                 outcomes[index] = await self._finish(index, item)
                 waiting = approvals.pop(index, None)
@@ -755,7 +857,7 @@ class AgentLoop:
                 if index in started and not prepared[index].tool.spec.idempotent:
                     continue  # pre-review F4-2: it may have run -- OutcomeUnknown, below
                 if index not in outcomes and prepared[index].tool.spec.name in NAMES:
-                    outcomes[index] = await self._finish(index, await self._executor.workspace_lost(prepared[index]))
+                    outcomes[index] = await self._finish(index, await self._keyed_call(index, self._executor.workspace_lost, prepared[index]))
                     item = approvals.pop(index, None)
                     if item is not None and item.interruption_id in resumed.pending:
                         await self._cancel_approvals({index: item})
@@ -763,9 +865,15 @@ class AgentLoop:
         for index in paused["started"]:
             if index in outcomes or index not in prepared:
                 continue
-            if prepared[index].tool.spec.idempotent and prepared[index].issued.id not in asked:
+            spec = prepared[index].tool.spec
+            recorded = getattr(resumed, "idempotent", None) or {}
+            # FR-203 (M59): an MCP tool is compared through its server, not the resume's check, so a
+            # started call of one whose idempotent differs from its manifest's is not run again.
+            is_mcp = (spec.configuration or {}).get("mcp_server") is not None
+            changed = is_mcp and recorded.get(spec.name) is not None and recorded[spec.name] != spec.idempotent
+            if spec.idempotent and not changed and prepared[index].issued.id not in asked:
                 continue  # FR-198: an idempotent tool's started call runs again, unless it asked for input
-            outcomes[index] = await self._executor.outcome_unknown(prepared[index])
+            outcomes[index] = await self._keyed_call(index, self._executor.outcome_unknown, prepared[index])
             approvals.pop(index, None)
             await control.store(self._events.emit, EventType.TOOL_OUTCOME_UNKNOWN,
                                 {"tool_call_id": prepared[index].issued.id, "tool": prepared[index].tool.spec.name})
@@ -776,7 +884,7 @@ class AgentLoop:
             for index, _ in batch:
                 decision = decisions.get(index)
                 if decision is not None and decision.decision == "reject" and index not in outcomes:
-                    outcomes[index] = await self._finish(index, await self._executor.rejected(
+                    outcomes[index] = await self._finish(index, await self._keyed_call(index, self._executor.rejected, 
                         prepared[index], _rejection_text(decision), f"urn:agentsdk:decision:{decision.decision_id}"))
             if self._confirm is not None and any(index not in outcomes for index, _ in batch):
                 await self._confirm()
@@ -787,13 +895,15 @@ class AgentLoop:
         so the paused flag is cleared first, and aclose() never detaches a run left without its row.
         The loop's only TOOL message write (M57 round 1 F1: every site, the cancelled turn's too)."""
         self._paused = False
+        self._recorded = False  # FR-202 (M59): the TOOL message removes the turn's row, paused or not
         await self._control.store(self._sessions.append, run_id, Message(role=Role.TOOL, tool_results=tuple(results)))
 
     async def _finish(self, index: int, outcome: ToolExecutionOutcome) -> ToolExecutionOutcome:
         """FR-196: an outcome decided without running -- rejected, failed re-resolution, workspace lost,
         outcome unknown -- recorded finished while the turn is paused, so a later resume keeps it and
-        writes none of its events again (M57 round 1 F4). Not recorded, a resume decides it again."""
-        if self._paused:
+        writes none of its events again (M57 round 1 F4). Not recorded, a resume decides it again.
+        FR-202 (M59): whenever the turn has its row, paused or not."""
+        if self._recorded:
             try:
                 await self._control.store(self._paused_turns.finished, index, outcome.result)
             except Exception:  # noqa: BLE001 - decided again on resume, as before
@@ -802,8 +912,9 @@ class AgentLoop:
 
     async def _run_one(self, index: int, prepared: PreparedCall) -> ToolExecutionOutcome:
         """One call's steps 6 to 9. In a paused turn (FR-196) the call is marked started once it
-        has its slot and before step 6, and its result recorded as finished when it ends."""
-        if not self._paused:
+        has its slot and before step 6, and its result recorded as finished when it ends.
+        FR-202 (M59): in every recorded turn, paused or not."""
+        if not self._recorded:
             return await self._executor.run_prepared(prepared, self._tool_slot)
         marks = self._paused_turns
 
@@ -843,7 +954,7 @@ class AgentLoop:
         is neither waited on nor run (NFR-30)."""
         if self._interruptions is None:
             for index in list(approvals):
-                outcomes[index] = await self._executor.check_failed(
+                outcomes[index] = await self._keyed_call(index, self._executor.check_failed, 
                     prepared[index], "no interruption store: a call that requires approval cannot run")
                 del approvals[index]
             return {}
@@ -931,10 +1042,12 @@ class AgentLoop:
                         **self._owned())
                 except Exception as exc:  # noqa: BLE001 - not recorded, so none waits or runs
                     control.checkpoint()  # FR-191: a run taken over stops rather than fail the calls
-                    for index in staged:
-                        outcomes[index] = await self._executor.check_failed(prepared[index], describe_exception(exc))
+                    # FR-202 (M59): every call the pause would have recorded fails, those awaiting approval
+                    # and the rest of their batches alike, so none runs unrecorded.
+                    for index in sorted(i for i in prepared if i not in outcomes):
+                        outcomes[index] = await self._keyed_call(index, self._executor.check_failed, prepared[index], describe_exception(exc))
                 else:
-                    self._paused = True
+                    self._paused = self._recorded = True
                     paused = dict(zip(staged, stored))
                     # M58: each recorded one is what a cancel decides, before any further await -- a
                     # cancel landing in an ApprovalRequested emit below left the turn's pause undecided.
@@ -953,7 +1066,7 @@ class AgentLoop:
                         item = await control.store(store.append_interruption, item, standing, **self._owned()) or item
                     except Exception as exc:  # noqa: BLE001 - not recorded, so it neither waits nor runs
                         control.checkpoint()  # FR-191: a run taken over stops rather than fail the call
-                        outcomes[index] = await self._executor.check_failed(prepared[index], describe_exception(exc))
+                        outcomes[index] = await self._keyed_call(index, self._executor.check_failed, prepared[index], describe_exception(exc))
                         continue
                 items[index] = item
                 approvals[index] = item  # M58: recorded, so a cancel from here decides it

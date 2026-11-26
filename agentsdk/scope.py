@@ -49,6 +49,9 @@ class ToolScope(RunScope):
     # an approval's.
     tool_call_id: str | None = None
     _approval_timeout: float | None = field(default=None, compare=False, repr=False)
+    # FR-203 (M59): the call's idempotency key, set with tool_call_id for a call the run's loop drives;
+    # None for a ToolExecutor driven without it.
+    idempotency_key: str | None = None
 
     def __post_init__(self) -> None:
         # The ids are refused exactly as RunScope refuses them.

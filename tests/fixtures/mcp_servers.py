@@ -99,6 +99,41 @@ if KIND == "modern" and CATALOG:
     app.run()
     raise SystemExit(0)
 
+if KIND == "meta":
+    # M59 (FR-203): a server whose one tool answers with the idempotency key its request carried.
+    # The venv's packages first: added above by addsitedir they come after the base interpreter's user
+    # site, whose older pydantic (2.11.7 on this host, against the venv's 2.13.5) drops a request's
+    # extra _meta keys -- an artefact of this fixture's interpreter, not of the client (M59 pre-flight).
+    if os.environ.get("FIXTURE_SITE"):
+        sys.path.insert(0, os.environ["FIXTURE_SITE"])
+    from mcp.server.mcpserver import Context, MCPServer
+    from mcp.types import ToolAnnotations
+
+    app = MCPServer("meta-fixture", log_level="WARNING")
+
+    def key_of(ctx):
+        raw = ctx.request_context.meta
+        meta = raw
+        if meta is not None and not isinstance(meta, dict):
+            meta = meta.model_dump(by_alias=True) if hasattr(meta, "model_dump") else dict(meta)
+        key = (meta or {}).get("agentsdk/idempotency_key")
+        return str(key) if key is not None else f"no key in {type(raw).__name__} {raw!r}"
+
+    # Idempotent by its annotation, which only a trusted server's connection reads (FR-128).
+    @app.tool(annotations=ToolAnnotations(idempotentHint=True))
+    def key(ctx: Context) -> str:
+        """Answer with the request's idempotency key, or none."""
+        return key_of(ctx)
+
+    # M59 review N4: a resource answering the same way, for the read tool's read_resource request.
+    @app.resource("meta://key/{name}")  # a template: a static resource is given no Context
+    def read_key(name: str, ctx: Context) -> str:
+        """The read request's idempotency key, or none."""
+        return key_of(ctx)
+
+    app.run()
+    raise SystemExit(0)
+
 if KIND == "modern":
     from mcp.server.mcpserver import MCPServer
 

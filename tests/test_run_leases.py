@@ -1047,16 +1047,18 @@ async def test_a_run_taken_over_after_its_last_write_keeps_its_workspace(monkeyp
     from agentsdk.postgres import PostgresSessionStore
     from agentsdk.workspace import FakeProvider
 
-    taken, real = [], PostgresSessionStore.append
+    # M59 (FR-202, NFR-60's listed edit): a leased run's assistant message is written by append_turn.
+    taken, real = [], PostgresSessionStore.append_turn
 
-    def append(self, run_id, message, **kw):
-        real(self, run_id, message, **kw)
+    def append(self, run_id, message, *args, **kw):
+        written = real(self, run_id, message, *args, **kw)
         if message.role is Role.ASSISTANT and message.content == "done":
             with psycopg.connect(DSN, autocommit=True) as conn:
                 conn.execute("UPDATE runs SET owner = 'someone-else' WHERE run_id = %s", (run_id,))
             taken.append(run_id)
+        return written
 
-    monkeypatch.setattr(PostgresSessionStore, "append", append)
+    monkeypatch.setattr(PostgresSessionStore, "append_turn", append)
     runner = Runner({"m": Script([("run_command", {"argv": ["say", "hi"]}, "c1")])},
                     persistence=Persistence.postgres(DSN, create_schema=False),
                     workspace_provider=FakeProvider(commands={"say": _say}), lease_seconds=3600)

@@ -554,7 +554,10 @@ def shape(result):
                 e.event_type,
                 e.sequence_no,
                 e.tool_call_id,
-                json.dumps({k: v for k, v in e.payload.items() if k not in FR57_TIMINGS}, sort_keys=True, default=str),
+                # M59 (FR-203, NFR-60's listed edit): a call's key is made from its run's id, so two runs'
+                # differ; it is checked against its formula in test_idempotency_keys.
+                json.dumps({k: v for k, v in e.payload.items() if k not in (*FR57_TIMINGS, "idempotency_key")},
+                           sort_keys=True, default=str),
             )
             for e in result.events
         ],
@@ -777,11 +780,19 @@ async def test_cancelled_while_a_store_write_is_held_inside_the_store(backend, w
     log = []
     sessions = InMemorySessionStore()
     hold = HoldInStore()
-    if which == "an event emission":
-        store_class, method = (InMemoryEventSink if backend is None else PostgresEventStore), "emit"
+    # M59 (FR-202, NFR-60's listed edit): on Postgres a run writes its assistant message and its
+    # ModelCalled in one store call, append_turn, the event inside it by the sink's write; the same
+    # writes are held there -- the event's now inside that call's open transaction, holding the
+    # messages lock, so the held state is the combined write's, which is what a cancel now meets.
+    if which == "an event emission" and backend is not None:
+        store_class, method = PostgresEventStore, "write"
+        predicate = lambda conn, event_type, *args, **kwargs: event_type is EventType.MODEL_CALLED  # noqa: E731
+    elif which == "an event emission":
+        store_class, method = InMemoryEventSink, "emit"
         predicate = lambda event_type, *args, **kwargs: event_type is EventType.MODEL_CALLED  # noqa: E731
     else:
-        store_class, method = (InMemorySessionStore if backend is None else PostgresSessionStore), "append"
+        store_class, method = ((InMemorySessionStore, "append") if backend is None
+                               else (PostgresSessionStore, "append_turn"))
         predicate = lambda run_id, message, *args, **kwargs: message.role is Role.ASSISTANT  # noqa: E731
     monkeypatch.setattr(store_class, method, hold.wrap(getattr(store_class, method), predicate))
 

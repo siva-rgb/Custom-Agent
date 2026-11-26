@@ -498,7 +498,7 @@ async def test_a_workspace_whose_files_cannot_be_written_is_removed_and_runs_not
 
 def test_migration_0028_adds_preset_and_role_turns():
     names = [path.name for _, path in discover()]
-    assert names[-1] == "0031_paused_turns.sql", names[-3:]  # M57 (NFR-55): the newest, named
+    assert names[-1] == "0032_turn_record.sql", names[-3:]  # M59 (NFR-61): the newest, named
     text = (REPO / "agentsdk" / "migrations" / "0028_presets.sql").read_text(encoding="utf-8")
     assert "ADD COLUMN IF NOT EXISTS preset JSONB" in text and "ADD COLUMN IF NOT EXISTS role_turns JSONB" in text
 

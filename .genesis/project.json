@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-11-25T11:20:43.573Z"
+    "updated_at": "2026-11-26T09:10:47.097Z"
   },
   "policy": {
     "ponytail": "full",
@@ -25,7 +25,7 @@
   "lifecycle": {
     "phase": "build",
     "status": "active",
-    "active_task": "M59-turn-record",
+    "active_task": "M60-crash-recovery",
     "blocker": null,
     "next_action": "Run the task pre-flight."
   },
@@ -34,8 +34,8 @@
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-11-25T09:44:26.188Z",
-      "source_hash": "158868c0da4d5d9a4f5cdafe7928f831928b09186ba4176fd8bc357d04dd8bec",
+      "at": "2026-11-26T03:25:54.235Z",
+      "source_hash": "8f09441fa42eab1b876c0a9a417178b1dce2d26b18e039d9ace73a5a26ee9247",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -430,13 +430,13 @@
       ]
     },
     "plan_check": {
-      "at": "2026-11-25T10:07:27.791Z",
+      "at": "2026-11-26T03:26:11.474Z",
       "source_hash": "59d90f46eef2c7fd947db0eef6899623f0d801283d5b4ed6021556d80693c2bc"
     },
     "plan_approval": {
       "human": "siva-rgb (owner)",
-      "reason": "Phase 6 increment 2 planned: M59-turn-record, M60-crash-recovery, M61-recovery-contention, each high risk with full regression and Docker gates (DECISION-d560656e).",
-      "at": "2026-11-25T11:20:43.572Z",
+      "reason": "Owner re-approved the plan 2026-11-26 after the M59 round 1 spec amendment (N7, N8); no task changed",
+      "at": "2026-11-26T03:33:34.548Z",
       "source_hash": "59d90f46eef2c7fd947db0eef6899623f0d801283d5b4ed6021556d80693c2bc"
     }
   },
@@ -838,12 +838,12 @@
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "158868c0da4d5d9a4f5cdafe7928f831928b09186ba4176fd8bc357d04dd8bec",
+      "source_hash": "8f09441fa42eab1b876c0a9a417178b1dce2d26b18e039d9ace73a5a26ee9247",
       "approval": {
         "human": "siva-rgb (owner)",
-        "reason": "Phase 6 increment 2 (crash recovery with idempotency keys) approved: FR-202 to FR-207, NFR-60 to NFR-64, AC-117 to AC-119, decisions P6-D20 to P6-D29, after four read-only review rounds (last approved, nothing blocking).",
-        "at": "2026-11-25T10:06:58.613Z",
-        "source_hash": "158868c0da4d5d9a4f5cdafe7928f831928b09186ba4176fd8bc357d04dd8bec"
+        "reason": "Owner approved 2026-11-26: FR-203 records mcp in each tools_sent entry, a pre-M59 manifest compared by names on both sides; NFR-60 lists idempotent and mcp, the key on both stores, an unstorable task failing before its row, parallel ToolCalled finish order, and two more listed test edits (M59 review N7, N8)",
+        "at": "2026-11-26T03:25:54.382Z",
+        "source_hash": "8f09441fa42eab1b876c0a9a417178b1dce2d26b18e039d9ace73a5a26ee9247"
       }
     }
   ],
@@ -4661,6 +4661,30 @@
       "source": "agentsdk/workspace/docker.py; tests/test_docker_provider.py",
       "tags": [],
       "recorded_at": "2026-11-25T07:12:37.596Z"
+    },
+    {
+      "id": "KNOWLEDGE-a35e3b4a",
+      "title": "M59 pre-flight: mcp 2.3.0 delivers call_tool meta to the server",
+      "text": "ClientSession.call_tool(name, args, meta={'agentsdk/idempotency_key': key}) over stdio reaches a modern MCPServer tool as ctx.request_context.meta, a plain dict holding the key; with meta=None the server sees None. So FR-203's MCP delivery needs only the meta= argument at agentsdk/mcp/__init__.py's call_tool site. Probe: scratchpad m59/meta_server.py and meta_client.py, 2026-11-25.",
+      "source": "M59 pre-flight probe",
+      "tags": [],
+      "recorded_at": "2026-11-25T11:23:50.899Z"
+    },
+    {
+      "id": "KNOWLEDGE-a39f780d",
+      "title": "MCP fixture servers run on the base interpreter's older pydantic",
+      "text": "tests/fixtures/mcp_servers.py runs under sys._base_executable and adds the venv's site-packages with site.addsitedir, which APPENDS it after the base interpreter's user site. On this host that user site has pydantic 2.11.7 / pydantic_core 2.33.2, shadowing the venv's 2.13.5 / 2.46.5, and the older one drops a request's extra _meta keys: a modern MCPServer tool saw ctx.request_context.meta == {} while the same fixture under the venv python saw the key. The client and the SDK were correct. M59's meta fixture kind puts FIXTURE_SITE first on sys.path; the other kinds are unchanged. Any fixture behaviour that depends on pydantic may differ from the venv's.",
+      "source": "M59 MCP key test, 2026-11-25",
+      "tags": [],
+      "recorded_at": "2026-11-25T11:59:33.535Z"
+    },
+    {
+      "id": "KNOWLEDGE-ea69d337",
+      "title": "M59 round 1 review (Fable 5.2): APPROVE, nothing blocking; N1 to N8 repaired in M59",
+      "text": "Fable 5.2 approved M59 on source hash c4a46c8e7a49 with nine findings, none blocking. N1, a reachable spec deviation: a pre-M59 manifest holding a registered tool named with a double underscore was refused on resume, because the fresh side used the recorded mcp flag and the stored side the name; repaired by choosing one rule from the stored manifest for both sides. N2 to N6: ledger rows F2, F3 and F5 and three AC-117 clauses had tests that passed with the repair undone; each now has a test that fails with its defect put back (9 of 9 mutants killed: mutants_r1.py). N7 and N8: the mcp field and three NFR-60 differences were unlisted; the owner kept the field and amended FR-203 and NFR-60 (spec and plan re-approved 2026-11-26). Under DECISION-c697f36c this round is the last; the repairs change the hash, so gates rerun and the owner approves independent-review after them. Reviewer probes: %TEMP%/m59r1-review.",
+      "source": ".genesis/reviews/M59-review-prompt.md",
+      "tags": [],
+      "recorded_at": "2026-11-26T03:33:43.632Z"
     }
   ],
   "tasks": [
@@ -4683,9 +4707,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb (owner)",
-            "reason": "Phase 6 increment 2 (crash recovery with idempotency keys) approved: FR-202 to FR-207, NFR-60 to NFR-64, AC-117 to AC-119, decisions P6-D20 to P6-D29, after four read-only review rounds (last approved, nothing blocking).",
-            "source_hash": "0d3689e22def714c8aea6035f8564fd6e987d2f2e0156e9c38a0140e155d8bba",
-            "observed_at": "2026-11-25T10:06:58.613Z"
+            "reason": "Owner approved 2026-11-26: FR-203 records mcp in each tools_sent entry, a pre-M59 manifest compared by names on both sides; NFR-60 lists idempotent and mcp, the key on both stores, an unstorable task failing before its row, parallel ToolCalled finish order, and two more listed test edits (M59 review N7, N8)",
+            "source_hash": "b735cc91b08a322f1a5e33218bed7ea76a78e1508cf5bec92f75587983226215",
+            "observed_at": "2026-11-26T03:25:54.382Z"
           }
         }
       ],
@@ -4695,7 +4719,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-11-25T10:06:58.613Z"
+      "updated_at": "2026-11-26T03:25:54.382Z"
     },
     {
       "id": "M1-primitives",
@@ -8879,7 +8903,7 @@
     {
       "id": "M59-turn-record",
       "outcome": "Every tool turn of a recoverable run records its task, assistant message, prepared, started and finished calls as it happens, a batch awaiting approval only with its pause, and every tool call carries a stable idempotency key, MCP calls included",
-      "state": "active",
+      "state": "done",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -8897,29 +8921,49 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_turn_record.py tests/test_idempotency_keys.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M59-turn-record-unit.json",
+            "source_hash": "b735cc91b08a322f1a5e33218bed7ea76a78e1508cf5bec92f75587983226215",
+            "hash": "43d07477a9cc15a0c695afbb3aa444f801fa9bf74f5bfbc0c85aee47d2235417",
+            "observed_at": "2026-11-26T04:25:16.638Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M59-turn-record-regression.json",
+            "source_hash": "b735cc91b08a322f1a5e33218bed7ea76a78e1508cf5bec92f75587983226215",
+            "hash": "7a906e068b0b5ee6d8d3668e5441cc802256ff0036095db478296fe68f9f6e90",
+            "observed_at": "2026-11-26T06:15:44.497Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M59-turn-record-docker.json",
+            "source_hash": "b735cc91b08a322f1a5e33218bed7ea76a78e1508cf5bec92f75587983226215",
+            "hash": "8919cfc9d428a9129432bffd44e7881f8b252dca50ba7309511012718c0119ee",
+            "observed_at": "2026-11-26T08:29:04.688Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "Round 1 (Fable 5.2) APPROVE with nothing blocking; all nine findings repaired in M59 with failing-first tests and 9/9 mutants killed; spec amended per owner (N7, N8); unit, regression and docker gates pass on the repaired hash; stopping rule DECISION-c697f36c",
+            "source_hash": "b735cc91b08a322f1a5e33218bed7ea76a78e1508cf5bec92f75587983226215",
+            "observed_at": "2026-11-26T09:10:46.781Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -8928,12 +8972,12 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-25T10:07:27.169Z",
-      "updated_at": "2026-11-25T10:07:27.170Z"
+      "updated_at": "2026-11-26T09:10:47.096Z"
     },
     {
       "id": "M60-crash-recovery",
       "outcome": "A top-level run killed while running is listed recoverable and resumed by another process from its last stored step, repeating no side effect but idempotent calls with their keys, or abandoned in one transaction, its workspace kept and its dead containers released (example 49)",
-      "state": "queued",
+      "state": "active",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -11312,6 +11356,24 @@
       "task": "M58-durable-contention",
       "human": "siva-rgb (owner)",
       "reason": "Re-approved under DECISION-c697f36c after post-review repairs: three SDK fixes (loop.py cancel decides recorded/pending interruptions, handle.py obeys unmarked absorbed cancels, docker.py volume inspect tolerates a removed volume) each with an old-code-failing test, and example 48's noted-reap race fix proven by forcing the race; unit 130, regression 4247, docker 235 passed on source hash e75109046bd9.",
+      "revision": null
+    },
+    {
+      "id": "229ed519-093c-4bc2-8e30-886611fdf4c0",
+      "at": "2026-11-26T03:25:54.033Z",
+      "action": "requeue",
+      "task": "M59-turn-record",
+      "human": "siva-rgb (owner)",
+      "reason": "Requeued for the M59 round 1 spec amendment (N7, N8), so plan approval reactivates only this task",
+      "revision": null
+    },
+    {
+      "id": "7565d88a-f8a5-4dff-8cf9-d8717ef6a479",
+      "at": "2026-11-26T09:10:46.781Z",
+      "action": "approve",
+      "task": "M59-turn-record",
+      "human": "siva-rgb (owner)",
+      "reason": "Round 1 (Fable 5.2) APPROVE with nothing blocking; all nine findings repaired in M59 with failing-first tests and 9/9 mutants killed; spec amended per owner (N7, N8); unit, regression and docker gates pass on the repaired hash; stopping rule DECISION-c697f36c",
       "revision": null
     }
   ],

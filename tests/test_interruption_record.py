@@ -232,7 +232,9 @@ _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 # FR-57's timings and the cost: they differ by run, so they are excluded -- only these four,
 # the ones the record holds, and only in event payloads, so a new field of the same name
 # anywhere else is still compared (M29 review).
-_VARYING = {"started_at", "duration_ms", "queued_ms", "cost_usd"}
+# M59 (FR-203, NFR-60's listed edit): a call's idempotency key is made from its run's id, so it varies
+# with the run; test_idempotency_keys checks it against its formula.
+_VARYING = {"started_at", "duration_ms", "queued_ms", "cost_usd", "idempotency_key"}
 
 
 def _plain(value):

@@ -64,9 +64,12 @@ REMOVALS: dict[str, tuple[int, list[tuple[str, str, str, str]]]] = {
         ("agentsdk.persistence", "Persistence.event_sink_for", "run_id, owner=scope.owner)", "run_id, owner=None)", "cover"),
         ("agentsdk.api", "Runner._paused_turns",
          "        return SimpleNamespace(started=partial(runs.paused_call_started, scope.run_id, owner=scope.owner),\n"
-         "                               finished=partial(runs.paused_call_finished, scope.run_id, owner=scope.owner))\n",
+         "                               finished=partial(runs.paused_call_finished, scope.run_id, owner=scope.owner),\n"
+         "                               # FR-202 (M59): a batch prepared, in the turn record\n"
+         "                               prepared=partial(runs.turn_prepared, scope.run_id, owner=scope.owner))\n",
          "        return SimpleNamespace(started=partial(runs.paused_call_started, scope.run_id, owner=None),\n"
-         "                               finished=partial(runs.paused_call_finished, scope.run_id, owner=None))\n",
+         "                               finished=partial(runs.paused_call_finished, scope.run_id, owner=None),\n"
+         "                               prepared=partial(runs.turn_prepared, scope.run_id, owner=None))\n",
          "cover"),
     ]),
     "the started record": (ONCE, [
@@ -96,7 +99,7 @@ REMOVALS: dict[str, tuple[int, list[tuple[str, str, str, str]]]] = {
     ]),
     "the outcome-unknown rule": (ONCE, [
         ("agentsdk.loop", "AgentLoop._continue_paused",
-         "            outcomes[index] = await self._executor.outcome_unknown(prepared[index])\n"
+         "            outcomes[index] = await self._keyed_call(index, self._executor.outcome_unknown, prepared[index])\n"
          "            approvals.pop(index, None)\n"
          "            await control.store(self._events.emit, EventType.TOOL_OUTCOME_UNKNOWN,\n"
          '                                {"tool_call_id": prepared[index].issued.id, "tool": prepared[index].tool.spec.name})\n'

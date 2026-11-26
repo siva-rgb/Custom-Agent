@@ -436,18 +436,30 @@ def _insert_message(conn: Any, scope: RunScope, run_id: str, message: Message) -
     return sequence_no
 
 
+def _prepared_json(prepared: dict[int, Any]) -> Any:
+    """By position: (post-hook ToolCall, interruption id or None), as paused_turns.prepared holds it."""
+    return Jsonb({str(i): {"call": {"id": c.id, "name": c.name, "arguments": c.arguments},
+                           "interruption_id": interruption_id}
+                  for i, (c, interruption_id) in prepared.items()})
+
+
 def _insert_paused_turn(conn: Any, run_id: str, sequence_no: int, finished: dict[int, Any],
-                        prepared: dict[int, Any]) -> None:
-    """FR-196 (M57): a run's paused turn, inside the caller's transaction, its tenancy the run row's.
-    By position: `finished` a ToolResult, `prepared` (post-hook ToolCall, interruption id or None)."""
+                        prepared: dict[int, Any], paused: bool = True, merge: bool = True) -> None:
+    """FR-196 (M57), FR-202 (M59): a run's turn record, inside the caller's transaction, its tenancy the
+    run row's. By position: `finished` a ToolResult, `prepared` (post-hook ToolCall, interruption id or
+    None). A pause (`merge`) on a turn already recorded merges into its row and marks it paused; a
+    turn's first write does not, so a row left by an earlier turn fails it rather than be reused."""
+    # FR-196: at the pause, `prepared` holds each call still to run, so a call a batch's prepare write
+    # (M59) put there and that has finished since is left out, as M57's pause row left it out.
+    conflict = (" ON CONFLICT (run_id) DO UPDATE SET finished = paused_turns.finished || EXCLUDED.finished,"
+                " prepared = (paused_turns.prepared || EXCLUDED.prepared)"
+                " - ARRAY(SELECT jsonb_object_keys(paused_turns.finished || EXCLUDED.finished)),"
+                " paused = paused_turns.paused OR EXCLUDED.paused") if merge else ""
     cursor = conn.execute(
-        "INSERT INTO paused_turns (run_id, tenant_id, project_id, sequence_no, finished, prepared)"
-        " SELECT run_id, tenant_id, project_id, %s, %s, %s FROM runs WHERE run_id = %s",
+        "INSERT INTO paused_turns (run_id, tenant_id, project_id, sequence_no, finished, prepared, paused)"
+        " SELECT run_id, tenant_id, project_id, %s, %s, %s, %s FROM runs WHERE run_id = %s" + conflict,
         (sequence_no, Jsonb({str(i): _result_to_json(r) for i, r in finished.items()}),
-         Jsonb({str(i): {"call": {"id": c.id, "name": c.name, "arguments": c.arguments},
-                         "interruption_id": interruption_id}
-                for i, (c, interruption_id) in prepared.items()}),
-         run_id))
+         _prepared_json(prepared), paused, run_id))
     if cursor.rowcount != 1:
         raise ValueError(f"no run {run_id!r}: its paused turn cannot be recorded")
 
@@ -509,6 +521,32 @@ class PostgresSessionStore:
         # its handle only once it is stored.
         sink.stored(event)
         return event
+
+    def append_turn(self, run_id: str, message: Message, record: bool, sink: Any, event_type: EventType,
+                    payload: dict[str, Any]) -> int:
+        """FR-202 (M59): an assistant message, with `record` its turn's paused_turns row, and its
+        ModelCalled, in one transaction. A sink that names no scope, or cannot write inside it, gets
+        the event in a separate write after the message and row, as append_with_event does, declared.
+        Returns the message's sequence_no."""
+        scope = self._bound(run_id)
+        named = getattr(sink, "scope", None)
+        if named is not None and tuple(named) != (scope.tenant_id, scope.project_id, run_id):
+            raise ValueError("the event sink does not write to this run; message and event must be one run's")
+        joined = named is not None and hasattr(sink, "write") and hasattr(sink, "stored")
+        event = None
+        with _checkout(self._dsn) as conn:
+            with conn.transaction():
+                _serialise_writers(conn, run_id, _LOCK_MESSAGES)
+                sequence_no = _insert_message(conn, scope, run_id, message)
+                if record:
+                    _insert_paused_turn(conn, run_id, sequence_no, {}, {}, paused=False, merge=False)
+                if joined:
+                    event = sink.write(conn, event_type, payload)
+        if joined:
+            sink.stored(event)
+        else:
+            sink.emit(event_type, payload)
+        return sequence_no
 
     def history(self, run_id: str) -> list[Message]:
         """Tenant-scoped on READ as well as write.
@@ -769,8 +807,10 @@ class PostgresRunStore:
         principal_context: dict[str, Any] | None,
         manifest: dict[str, Any],
         parent_run_id: str | None = None,
+        task: str | None = None,
     ) -> None:
-        """The run row and its manifest are one transaction, not two. With `scope.owner` and
+        """The run row and its manifest are one transaction, not two. With `task` (FR-202, M59)
+        the task's USER message is written in it too. With `scope.owner` and
         `scope.lease_seconds` (FR-191, M55) the row also takes its owner and a lease of that many
         seconds by the database's clock, in the same statement.
 
@@ -799,6 +839,7 @@ class PostgresRunStore:
             ("principal_context", principal_context, "JSONB"),
             ("manifest", manifest, "JSONB"),
             ("parent_run_id", parent_run_id, "UUID"),
+            ("task", task, "TEXT"),  # FR-202 (M59): messages.content
         ):
             reason = column_rejection_reason(value, sql_type)
             if reason is not None:
@@ -855,6 +896,13 @@ class PostgresRunStore:
                         "may only descend from one its own tenant can see"
                     )
                 self._insert_manifest(conn, scope, manifest)
+                if task is not None:
+                    # FR-202 (M59): the task with the run, so no run exists without it.
+                    _serialise_writers(conn, scope.run_id, _LOCK_MESSAGES)
+                    _insert_message(conn, scope, scope.run_id, Message(role=Role.USER, content=task))
+
+    # FR-202 (M59): start_run takes the task and writes it with the run's row, so the loop does not.
+    writes_task = True
 
     # FR-31: the Runner hands this store a run's usage and cost with its status.
     # Declared rather than inferred from finish_run's signature: see Runner._finish.
@@ -912,32 +960,37 @@ class PostgresRunStore:
         self, scope: RunScope, status: str, counts: list[int | None], cost_usd: Decimal | None
     ) -> None:
         with _checkout(self._dsn) as conn:
-            # FR-191 (M55): an owned write, which also clears the lease. Of a run another owner
-            # took, it matches nothing, and the run's end is not recorded over its new owner's.
-            cursor = conn.execute(
-                "UPDATE runs SET status = %s, completed_at = %s, "
-                + ", ".join(f"{name} = %s" for name in self._USAGE_COLUMNS)
-                + ", cost_usd = %s, lease_expires_at = NULL"
-                " WHERE run_id = %s AND tenant_id = %s AND project_id = %s"
-                " AND (%s::text IS NULL OR owner = %s)",
-                (
-                    status,
-                    datetime.now(timezone.utc),
-                    *counts,
-                    self._numeric_or_null(cost_usd),
-                    scope.run_id,
-                    scope.tenant_id,
-                    scope.project_id,
-                    scope.owner,
-                    scope.owner,
-                ),
-            )
-            if scope.owner is not None and cursor.rowcount == 0:
-                from .errors import RunLeaseLost
+            with conn.transaction():
+                # FR-191 (M55): an owned write, which also clears the lease. Of a run another owner
+                # took, it matches nothing, and the run's end is not recorded over its new owner's.
+                cursor = conn.execute(
+                    "UPDATE runs SET status = %s, completed_at = %s, "
+                    + ", ".join(f"{name} = %s" for name in self._USAGE_COLUMNS)
+                    + ", cost_usd = %s, lease_expires_at = NULL"
+                    " WHERE run_id = %s AND tenant_id = %s AND project_id = %s"
+                    " AND (%s::text IS NULL OR owner = %s)",
+                    (
+                        status,
+                        datetime.now(timezone.utc),
+                        *counts,
+                        self._numeric_or_null(cost_usd),
+                        scope.run_id,
+                        scope.tenant_id,
+                        scope.project_id,
+                        scope.owner,
+                        scope.owner,
+                    ),
+                )
+                if scope.owner is not None and cursor.rowcount == 0:
+                    from .errors import RunLeaseLost
 
-                found = conn.execute("SELECT owner FROM runs WHERE run_id = %s", (scope.run_id,)).fetchone()
-                if found is not None and found[0] != scope.owner:  # only another owner is a takeover
-                    raise RunLeaseLost(scope.run_id, found[0])
+                    found = conn.execute("SELECT owner FROM runs WHERE run_id = %s", (scope.run_id,)).fetchone()
+                    if found is not None and found[0] != scope.owner:  # only another owner is a takeover
+                        raise RunLeaseLost(scope.run_id, found[0])
+                if cursor.rowcount == 1:
+                    # FR-202 (M59): a run that ended keeps no turn record -- one a cancel or a failure
+                    # left between its assistant message and its TOOL message included.
+                    conn.execute("DELETE FROM paused_turns WHERE run_id = %s", (scope.run_id,))
 
     def _write_budget_columns(
         self, scope: RunScope, budget_spend: dict[str, Any] | None, price_table_date: str | None
@@ -1039,7 +1092,7 @@ class PostgresRunStore:
                 f"SELECT r.status, r.parent_run_id, r.owner, COALESCE(r.lease_expires_at > now(), false),"
                 f" r.max_turns, r.principal_context,"
                 f" EXISTS (SELECT 1 FROM plan_versions p WHERE p.run_id = r.run_id),"
-                f" EXISTS (SELECT 1 FROM paused_turns t WHERE t.run_id = r.run_id), {fields}"
+                f" EXISTS (SELECT 1 FROM paused_turns t WHERE t.run_id = r.run_id AND t.paused), {fields}"
                 f" FROM runs r LEFT JOIN execution_manifests m ON m.run_id = r.run_id"
                 f" WHERE r.run_id = %s AND r.tenant_id = %s AND r.project_id = %s",
                 (run_id, tenant_id, project_id)).fetchone()
@@ -1065,7 +1118,7 @@ class PostgresRunStore:
                     "UPDATE runs SET owner = %s, lease_expires_at = now() + make_interval(secs => %s::float8)"
                     " WHERE run_id = %s AND tenant_id = %s AND project_id = %s AND status = 'running'"
                     " AND lease_expires_at < now() AND EXISTS (SELECT 1 FROM paused_turns p"
-                    " WHERE p.run_id = runs.run_id) RETURNING run_id",
+                    " WHERE p.run_id = runs.run_id AND p.paused) RETURNING run_id",
                     (owner, lease_seconds, run_id, tenant_id, project_id)).fetchone()
                 if taken is None or before is None:
                     return None
@@ -1128,12 +1181,13 @@ class PostgresRunStore:
                 "SELECT t.sequence_no, t.finished, t.prepared, t.started, ARRAY(SELECT i.interruption_id::text"
                 " FROM interruptions i WHERE i.run_id = t.run_id AND NOT EXISTS (SELECT 1 FROM interruption_decisions d"
                 " WHERE d.interruption_id = i.interruption_id) ORDER BY i.created_at, i.interruption_id)"
-                " FROM paused_turns t WHERE t.run_id = %s", (run_id,)).fetchone()
+                ", t.paused FROM paused_turns t WHERE t.run_id = %s", (run_id,)).fetchone()
         if row is None:
             return None
-        sequence_no, finished, prepared, started, undecided = row
+        sequence_no, finished, prepared, started, undecided, paused = row
         return {
             "sequence_no": sequence_no,
+            "paused": paused,  # FR-202 (M59)
             "finished": {int(i): ToolResult(tool_call_id=r["tool_call_id"], content=r["content"],
                                             provenance=_provenance_from_json(r["provenance"]),
                                             is_error=r.get("is_error", False)) for i, r in finished.items()},
@@ -1163,6 +1217,21 @@ class PostgresRunStore:
                 " UNION SELECT r.run_id, r.parent_run_id FROM runs r JOIN tree t ON r.parent_run_id = t.run_id)"
                 " SELECT run_id, parent_run_id FROM tree", (run_id,)).fetchall()
         return [(str(r[0]), str(r[1])) for r in rows]
+
+    def turn_prepared(self, run_id: str, prepared: dict[int, ToolCall], finished: dict[int, ToolResult], *,
+                      owner: str | None) -> None:
+        """FR-202 (M59): a batch of the run's recorded turn is prepared -- each call's post-hook ToolCall,
+        and the result of each refused at steps 1 to 5 -- before any of it reaches step 6. An owned write
+        (FR-191); a turn with no row fails it, so the batch runs none of its calls."""
+        with _checkout(self._dsn) as conn:
+            with conn.transaction():
+                _owned(conn, run_id, owner)
+                cursor = conn.execute(
+                    "UPDATE paused_turns SET prepared = prepared || %s, finished = finished || %s WHERE run_id = %s",
+                    (_prepared_json({i: (c, None) for i, c in prepared.items()}),
+                     Jsonb({str(i): _result_to_json(r) for i, r in finished.items()}), run_id))
+                if cursor.rowcount != 1:
+                    raise ValueError(f"run {run_id!r} has no turn record to prepare a batch in")
 
     def paused_call_started(self, run_id: str, position: int, *, owner: str | None) -> None:
         """FR-196 (M57): a prepared call of the run's paused turn has its slot and is about to
@@ -2643,9 +2712,9 @@ class PostgresWorkspaceStore:
             return set()
         with _checkout(self._dsn) as conn:
             rows = conn.execute(
-                "SELECT r.run_id::text, EXISTS (SELECT 1 FROM paused_turns p WHERE p.run_id = r.run_id), r.owner"
+                "SELECT r.run_id::text, EXISTS (SELECT 1 FROM paused_turns p WHERE p.run_id = r.run_id AND p.paused), r.owner"
                 " FROM runs r WHERE r.run_id = ANY(%s::uuid[]) AND r.status = 'running'"
-                " AND (EXISTS (SELECT 1 FROM paused_turns p WHERE p.run_id = r.run_id)"
+                " AND (EXISTS (SELECT 1 FROM paused_turns p WHERE p.run_id = r.run_id AND p.paused)"
                 " OR r.lease_expires_at > now())", (wanted,)).fetchall()
         return {run_id for run_id, paused, owner in rows
                 if paused or not is_dead(str(owner or "").rsplit(":", 2)[0])}

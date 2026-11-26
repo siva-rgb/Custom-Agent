@@ -261,7 +261,14 @@ async def test_a_pause_whose_write_fails_keeps_nothing_and_fails_its_calls(monke
     awaiting approval is check_failed and nothing of the pause is kept."""
     from agentsdk import postgres
 
-    def broken(*args, **kwargs):
+    real, broke = postgres._insert_paused_turn, []
+
+    def broken(*args, merge=True, **kwargs):
+        # M59 (FR-202, NFR-60's listed edit): the turn's first write, with its assistant message, goes
+        # through here too; only the pause's write (a merge into the turn's row) is broken.
+        if not merge:
+            return real(*args, merge=merge, **kwargs)
+        broke.append(1)
         raise RuntimeError("the paused turn could not be written")
 
     monkeypatch.setattr(postgres, "_insert_paused_turn", broken)
@@ -269,6 +276,7 @@ async def test_a_pause_whose_write_fails_keeps_nothing_and_fails_its_calls(monke
     runner = runner_for("postgres", [plain("ask", ApprovalPolicy.REQUIRE_APPROVAL, ran=ran)],
                         Script([("ask", {"x": "1"}, "c1"), ("ask", {"x": "2"}, "c2")]))
     outcome = await asyncio.wait_for(runner.run(AGENT, "go", config()), 30)
+    assert broke, "the pause write was never reached"
     assert outcome.status is RunStatus.COMPLETED and ran == []
     assert await asyncio.to_thread(interruption_count, outcome.run_id) == 0
     assert await asyncio.to_thread(paused, outcome.run_id) is None
@@ -1896,7 +1904,7 @@ async def test_a_resume_cancelled_before_it_reads_each_pending_interruption_deci
     await kill(first, handle)
     entered = asyncio.Event()
 
-    async def held(self, call, interruption_id=None, request=None):
+    async def held(self, call, interruption_id=None, request=None, started=False):  # M59: resumed takes started
         entered.set()
         await asyncio.Event().wait()  # the first paused call: the cancel lands here
 

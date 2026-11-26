@@ -105,6 +105,8 @@ ADDED_BY_M14 = {
     "RunFailed": {"started_at", "duration_ms"},
     "RunCancelled": {"started_at", "duration_ms"},
 }
+# FR-203 (M59): a call's idempotency key, on ToolCalled when the loop numbered its turn.
+ADDED_BY_M59 = {"ToolCalled": {"idempotency_key"}}
 
 
 # --- shared helpers --------------------------------------------------------------------------------
@@ -521,7 +523,7 @@ async def test_every_event_carries_its_timings_on_every_ending(backend, ending):
     for kind, payload in events:
         where = f"{ending}: {kind}"
         # NFR-15: exactly the fields FR-57 adds, on top of what the event carried before.
-        assert set(payload) - BEFORE_M14[kind] == ADDED_BY_M14[kind], (where, sorted(payload))
+        assert set(payload) - BEFORE_M14[kind] - ADDED_BY_M59.get(kind, set()) == ADDED_BY_M14[kind], (where, sorted(payload))
         if kind == "RunStarted":
             assert payload["parent_run_id"] is None, where
         elif kind == "ModelCalled":
@@ -1020,7 +1022,7 @@ def summary(persistence, result):
     """Everything about a run a second identical run must match: its result, its events
     without their timings, and on Postgres its rows without ids and timestamps."""
     outcome = (result.status, result.output, result.error, result.usage, result.cost_usd)
-    events = [(kind, {k: v for k, v in p.items() if k not in TIMINGS}) for kind, p in recorded(persistence, result)]
+    events = [(kind, {k: v for k, v in p.items() if k not in TIMINGS and k != "idempotency_key"}) for kind, p in recorded(persistence, result)]
     if persistence is None:
         return outcome, events, None
     [(run_row,)] = query("SELECT to_jsonb(r) FROM runs r WHERE run_id = %s", (result.run_id,))

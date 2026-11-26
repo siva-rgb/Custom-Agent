@@ -1142,7 +1142,8 @@ class _Connection:
             # Pre-review D6: a call of a run's, so a request for input during its read is recorded
             # on the run, as for any server tool's call.
             asking = _asking(_agentsdk_scope, f"{server.alias}__{_READER}", _agentsdk_approved)
-            return await self._submit(self._read_as_tool(uri, tool, asking), _asked_bound(server, asking))
+            key = getattr(_agentsdk_scope, "idempotency_key", None)  # FR-203 (M59), as a tool call's
+            return await self._submit(self._read_as_tool(uri, tool, asking, key), _asked_bound(server, asking))
 
         tool = Tool(spec=spec, fn=call)
         return tool
@@ -1176,14 +1177,17 @@ class _Connection:
             # hands the run's scope and the approval (FR-76, FR-118), by their annotations, never
             # as the model's arguments: a request for input during the call is recorded on them.
             asking = _asking(_agentsdk_scope, f"{server.alias}__{name}", _agentsdk_approved)
-            return await self._submit(self._call(name, arguments, entry.output_schema, tool, asking),
+            # FR-203 (M59): the call's key, from the scope the executor set it on -- a context variable
+            # would not cross to the MCP loop.
+            key = getattr(_agentsdk_scope, "idempotency_key", None)
+            return await self._submit(self._call(name, arguments, entry.output_schema, tool, asking, key),
                                       _asked_bound(server, asking))
 
         tool = Tool(spec=spec, fn=call)
         return tool
 
     async def _call(self, name: str, arguments: dict[str, Any], output_schema: Any, tool: Tool,
-                    asking: _AskingCall | None = None) -> ToolOutput:
+                    asking: _AskingCall | None = None, key: str | None = None) -> ToolOutput:
         from mcp import MCPError
 
         alias = self.server.alias
@@ -1235,8 +1239,10 @@ class _Connection:
             # margin leaves the library's own timeout to decide a slow, honest tool; this loop is
             # the Runner's own, so a stalled run's loop does not eat into it. Neither runs while
             # the call waits for a person (FR-133).
+            # FR-203 (M59): the call's idempotency key, as request metadata, when the run's loop drives it.
+            meta = {} if key is None else {"meta": {"agentsdk/idempotency_key": key}}
             request = asyncio.get_running_loop().create_task(
-                client.call_tool(name, arguments, read_timeout_seconds=timeout), context=context)
+                client.call_tool(name, arguments, read_timeout_seconds=timeout, **meta), context=context)
             result = await _within(request, timeout + _WEDGE_MARGIN, asking, spent)
             if asking is not None and asking.refused is not None:
                 raise ToolExecutionError(asking.refused)
@@ -1626,7 +1632,8 @@ class _Connection:
                   for c in contents]
         return json.dumps(listed).encode("utf-8"), "application/json"
 
-    async def _read_as_tool(self, uri: str, tool: Tool, asking: _AskingCall | None = None) -> ToolOutput:
+    async def _read_as_tool(self, uri: str, tool: Tool, asking: _AskingCall | None = None,
+                            key: str | None = None) -> ToolOutput:
         """FR-131: `<alias>__read_resource`, checked as any call is where it leaves (NFR-36)."""
         alias = self.server.alias
         offered, down = await self.current(_READER)
@@ -1636,7 +1643,8 @@ class _Connection:
             raise ToolBlocked(f"{alias}__{_READER} changed since it was offered; it is offered again next turn")
         if not isinstance(uri, str) or not uri or len(uri) > _MAX_URI or unstorable_reason(uri) is not None:
             raise ToolExecutionError(f"a resource uri is 1 to {_MAX_URI} characters of storable text")
-        result = await self._request(self.client.read_resource(uri), asking)
+        meta = {} if key is None else {"meta": {"agentsdk/idempotency_key": key}}  # FR-203 (M59)
+        result = await self._request(self.client.read_resource(uri, **meta), asking)
         text = "\n".join(c.text if getattr(c, "text", None) is not None
                          else f"[resource content omitted: {c.mime_type}, {_size(c.blob)}]" for c in result.contents)
         return ToolOutput(content=text, source_uri=f"mcp://{alias}/{_READER}")

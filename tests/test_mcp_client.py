@@ -1042,7 +1042,7 @@ def test_every_wait_in_the_mcp_module_names_its_bound():
         ("_ensure", "self._end_workspace()"): "SERVER_CLOSE_SECONDS, once, as the server is marked dead",
         ("_close_all", "self.sandbox.trailed()"): "_REMOVE_SECONDS: a late record's removal, before the loop ends",
         ("_close_all", "with contextlib.suppress(Exception)"): "suppresses; waits on nothing",
-        ("call", "self._submit(self._call(name, arguments, entry.output_schema, tool, asking), _asked_bound(server, asking))"):
+        ("call", "self._submit(self._call(name, arguments, entry.output_schema, tool, asking, key), _asked_bound(server, asking))"):
             "_call_bound, and each of three waits' approval_timeout, held by the caller",
         ("_call", "self.current(name)"): "current's own bounds, inside _call_bound",
         ("current", "self._ensure()"): "_ensure's own bounds",
@@ -1151,7 +1151,7 @@ def test_every_wait_in_the_mcp_module_names_its_bound():
         ("read", "self._up()"): "_ensure's own bounds",
         ("read", "self._request(client.read_resource(uri))"): "call_timeout + margin",
         ("_read_as_tool", "self.current(_READER)"): "current's own bounds, inside _call_bound",
-        ("_read_as_tool", "self._request(self.client.read_resource(uri), asking)"):
+        ("_read_as_tool", "self._request(self.client.read_resource(uri, **meta), asking)"):
             "call_timeout + margin, counted while not waiting on a person",
         ("_prompt_entries", "self._up()"): "_ensure's own bounds",
         ("_prompt_entries", "self._pages(client.list_prompts, 'prompts')"): "_pages' bounds",
@@ -1159,7 +1159,7 @@ def test_every_wait_in_the_mcp_module_names_its_bound():
         ("prompt", "self._prompt_entries()"): "_pages' bounds",
         ("prompt", "self._gate('prompt', {name: entries[name]})"): "_STORE_SECONDS",
         ("prompt", "self._request(self.client.get_prompt(name, arguments))"): "call_timeout + margin",
-        ("call", "self._submit(self._read_as_tool(uri, tool, asking), _asked_bound(server, asking))"):
+        ("call", "self._submit(self._read_as_tool(uri, tool, asking, key), _asked_bound(server, asking))"):
             "_call_bound, and each of three waits' approval_timeout, held by the caller",
         ("application", "self._engine.submit(on_the_mcp_loop(), _call_bound(self.servers[alias]))"):
             "_call_bound, held by the caller",

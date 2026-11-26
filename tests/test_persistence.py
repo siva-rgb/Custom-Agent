@@ -1440,6 +1440,7 @@ def test_every_value_start_run_writes_is_actually_REFUSED_when_unfit(scope):
         # being in the way. Round 7 rejected M5 for exactly the gap this
         # closes, a written value with no unfit case behind it.
         "parent_run_id": "not-a-uuid",
+        "task": "go" + chr(0),  # FR-202 (M59): the task, written with the run into messages.content
     }
     parameters = {
         name

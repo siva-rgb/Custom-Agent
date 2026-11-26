@@ -488,6 +488,12 @@ def _run_timing(control: RunControl) -> dict[str, Any]:
     return {"started_at": control.started_at, "duration_ms": elapsed_ms(control.started_ns)}
 
 
+
+def _is_mcp_entry(entry: dict[str, Any]) -> bool:
+    """FR-203 (M59): whether a manifest's tools_sent entry is an MCP server's tool -- recorded as `mcp`
+    from M59; before it, read from its qualified name, as the comparison always read it."""
+    return bool(entry["mcp"]) if "mcp" in entry else "__" in entry["name"]
+
 class Runner:
     def __init__(
         self,
@@ -1160,7 +1166,9 @@ class Runner:
             instructions=spec.instructions,
             tool_profile=spec.tool_profile,
             tool_spec_hashes=[s.schema_hash() for s in self._registry.specs()],
-            tools_sent=[{"name": s.name, "schema_hash": s.schema_hash()} for s in sent],
+            # FR-203 (M59): idempotent, compared on resume, and whether the tool is an MCP server's.
+            tools_sent=[{"name": s.name, "schema_hash": s.schema_hash(), "idempotent": bool(s.idempotent),
+                         "mcp": (s.configuration or {}).get("mcp_server") is not None} for s in sent],
             gate_policy=None if config.gate_policy is None else config.gate_policy.to_json(),
             approval_timeout=float(config.approval_timeout),
             mcp_servers=[] if self._mcp is None else self._mcp.records(),
@@ -1243,7 +1251,7 @@ class Runner:
         self._lease_renewer().hold(run_id, opened.scope.owner, control.lose)
         try:
             opened = replace(opened, resume=await asyncio.to_thread(
-                self._rebuilt, run_id, config, opened, previous_owner, orphans))
+                self._rebuilt, run_id, config, opened, previous_owner, orphans, stored))
         except BaseException:
             self._lease_renewer().release(run_id)
             raise
@@ -1276,9 +1284,14 @@ class Runner:
                                   opened.client_key, opened.max_output_tokens, opened.reasoning_effort,
                                   self._limits_for(config))
 
+        # FR-203 (M59 review N1): one rule for both sides, chosen by the stored manifest -- before M59 its
+        # entries carry no `mcp`, and the fresh ones are then told by their names too, as before.
+        legacy = not any("mcp" in e for e in stored.get("tools_sent") or ())
+
         def non_mcp(entries: Any) -> Any:
             # MCP tools are compared through mcp_servers and, per approved call, its tool_hash (NFR-36).
-            return sorted((e for e in entries or () if "__" not in e["name"]), key=lambda e: e["name"])
+            return sorted((e for e in entries or () if not ("__" in e["name"] if legacy else _is_mcp_entry(e))),
+                          key=lambda e: e["name"])
 
         for name in ("agent_spec_hash", "instructions_hash", "model_id", "tools_sent", "workspace", "budget_policy",
                      "gate_policy", "mcp_servers", "max_output_tokens", "reasoning_effort", "scheduler_limits",
@@ -1286,6 +1299,9 @@ class Runner:
             mine, theirs = expected.get(name), stored.get(name)
             if name == "tools_sent":
                 mine, theirs = non_mcp(mine), non_mcp(theirs)
+                if not any("idempotent" in e for e in theirs):
+                    # FR-203 (M59): a manifest written before M59 records neither, compared as before.
+                    mine = [{k: v for k, v in e.items() if k not in ("idempotent", "mcp")} for e in mine]
             elif name == "approval_timeout":
                 mine, theirs = float(mine), None if theirs is None else float(theirs)
             if plain(mine) != plain(theirs):
@@ -1298,7 +1314,7 @@ class Runner:
         return None
 
     def _rebuilt(self, run_id: str, config: RunConfig, opened: _OpenedRun, previous_owner: str | None,
-                 orphans: list[str]) -> Any:
+                 orphans: list[str], stored: dict[str, Any] | None = None) -> Any:
         """FR-197: on a worker thread -- the run's spend, usage and turns from its events and its
         descendants', charged to its rebuilt budget; and its paused turn. First its orphans end
         `cancelled` and its own input requests still pending are decided `cancel` (FR-198), as its
@@ -1338,7 +1354,12 @@ class Runner:
                                project_id=config.project_id, input_calls=input_calls,
                                tasks=sum(1 for _, parent in tree if parent == run_id),
                                workspace_id=None if workspace is None else workspace[0], workspace_lost=False,
-                               announced=announced)
+                               announced=announced,
+                               # FR-203 (M59): each tool's idempotent as its manifest recorded it, or None
+                               idempotent={e["name"]: e.get("idempotent")
+                                           for e in (stored or {}).get("tools_sent") or ()},
+                               mcp_tools={e["name"] for e in (stored or {}).get("tools_sent") or ()
+                                          if _is_mcp_entry(e)})
 
     def _paused_turns(self, scope: RunScope, config: RunConfig) -> Any | None:
         """FR-196, P6-D18 (M57): how a run records its paused turn's calls, or None for a run that
@@ -1351,7 +1372,9 @@ class Runner:
 
         runs = self._persistence.runs
         return SimpleNamespace(started=partial(runs.paused_call_started, scope.run_id, owner=scope.owner),
-                               finished=partial(runs.paused_call_finished, scope.run_id, owner=scope.owner))
+                               finished=partial(runs.paused_call_finished, scope.run_id, owner=scope.owner),
+                               # FR-202 (M59): a batch prepared, in the turn record
+                               prepared=partial(runs.turn_prepared, scope.run_id, owner=scope.owner))
 
     @staticmethod
     def _budgeted(config: RunConfig) -> RunConfig:
@@ -1802,6 +1825,8 @@ class Runner:
             await registry.prepare()
         window = self._context_window(config, recorded_model)
         sessions = self._sessions_for(scope)
+        task_stored = (resume is None and self._persistence is not None
+                       and getattr(self._persistence.runs, "writes_task", False) is True)
         if self._persistence is not None:
             sessions = self._persistence.session_store_for(scope)
             # FR-11: exactly one manifest row, written at start -- in the same
@@ -1820,6 +1845,8 @@ class Runner:
                 parent_run_id=config.parent_run_id,
                 manifest=self._manifest(spec, config, registry.specs(), recorded_model, client_key,
                                         max_output_tokens, reasoning_effort, limits),
+                # FR-202 (M59): the task with the run, where the store writes it (writes_task).
+                **({"task": task} if task_stored else {}),
             ) if resume is None else asyncio.sleep(0))
             if scope.owner is not None and resume is None:
                 # FR-191: held from the moment its row exists until it ends (_drive releases it).
@@ -1996,6 +2023,7 @@ class Runner:
             model_settings=model_settings,
             principal_context=config.principal_context,
             resume=resume,
+            task_stored=task_stored,
         )
 
         if outcome.exhausted_turns:

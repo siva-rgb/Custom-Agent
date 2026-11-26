@@ -269,10 +269,12 @@ async def test_ac61_the_manifest_records_the_tools_a_subagent_was_sent_on_postgr
         "SELECT r.agent_spec_id, m.tools_sent FROM runs r JOIN execution_manifests m USING (run_id)"
         " WHERE r.tenant_id = %s ORDER BY r.parent_run_id NULLS FIRST", (TENANT,),
     )
-    hashes = {tool.spec.name: tool.spec.schema_hash() for tool in [orchestrator.tool, *FIVE]}
-    assert rows[0] == ("orchestrator", [{"name": "run_plan", "schema_hash": hashes["run_plan"]}])
-    assert rows[1] == ("two", [{"name": "alpha", "schema_hash": hashes["alpha"]},
-                               {"name": "beta", "schema_hash": hashes["beta"]}])
+    # FR-203 (M59): each entry also records the tool's idempotent flag and whether it is an MCP tool.
+    sent = {tool.spec.name: {"name": tool.spec.name, "schema_hash": tool.spec.schema_hash(),
+                             "idempotent": bool(tool.spec.idempotent), "mcp": False}
+            for tool in [orchestrator.tool, *FIVE]}
+    assert rows[0] == ("orchestrator", [sent["run_plan"]])
+    assert rows[1] == ("two", [sent["alpha"], sent["beta"]])
     assert [sent_tools(r) for r in worker.requests] == [["alpha", "beta"]] * 2
 
 

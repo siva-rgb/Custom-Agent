@@ -1544,7 +1544,7 @@ revised after the draft's read-only review.
   - **None:** under a custom `SessionStore` whose `append` returns no position, and for a `ToolExecutor` driven without the loop, declared.
   - **Delivered:** `ToolScope.idempotency_key`, set with `tool_call_id`; the call's `ToolCalled` payload, so a call run again writes a second `ToolCalled` with the same key. An MCP call sends it as request metadata, `meta={"agentsdk/idempotency_key": key}`, which the pinned `mcp` 2.3.0's `ClientSession.call_tool` accepts. A workspace command carries none, declared.
   - **Not** part of any hash or of the manifest.
-  - **`idempotent` compared on resume** (amends FR-198 and FR-197's comparison): each manifest's `tools_sent` entry gains `idempotent`, and a resume re-supplying a tool whose `idempotent` differs is refused `mismatch: tools_sent`, so a declaration changed between crash and recovery cannot turn a call unknown into a call run again. MCP tools are compared through their servers (NFR-36), not here: their entries also record `idempotent`, and a started MCP call whose connected tool's `idempotent` differs from the stored one, or whose server or tool is not connected on resume, is `OutcomeUnknown`. A manifest written before M59 has none, and is compared as today, declared.
+  - **`idempotent` compared on resume** (amends FR-198 and FR-197's comparison): each manifest's `tools_sent` entry gains `idempotent`, and a resume re-supplying a tool whose `idempotent` differs is refused `mismatch: tools_sent`, so a declaration changed between crash and recovery cannot turn a call unknown into a call run again. Each entry also gains `mcp`, true when the tool's configuration names an MCP server, so a resume tells an MCP tool from a registered one by the record, not by a `__` in its name; a registered tool whose configuration names a server is recorded and compared as an MCP tool, declared. MCP tools are compared through their servers (NFR-36), not here: their entries also record `idempotent`, and a started MCP call whose connected tool's `idempotent` differs from the stored one, or whose server or tool is not connected on resume, is `OutcomeUnknown`. A manifest written before M59 has neither field, and is compared as today, its MCP tools on both sides told by their qualified names, declared.
 
 #### M60: recovery, listing and abandoning
 
@@ -1693,12 +1693,14 @@ revised after the draft's read-only review.
 - NFR-57: A resumed run never repeats a side effect it may already have caused: no finished call and no `before_tool` hook runs again, and a started call of a tool not idempotent is reported `OutcomeUnknown`, never re-run (P6-D3).
 - NFR-58: Durability never crosses tenancy. Listing, deciding, resuming, reattaching a workspace and taking a claim lease are each confined to the caller's tenant and project, and a refusal never names another tenancy's run (NFR-2, NFR-25).
 - NFR-59: Phase 6's first increment adds no runtime dependency (NFR-6). Leases, the renewer and holder tokens use PostgreSQL and the standard library.
-- NFR-60: A run that is never recovered behaves as it did before M59, with the same requests, events and messages. On Postgres the differences are:
+- NFR-60: A run that is never recovered behaves as it did before M59, with the same requests, events and messages. The differences, on Postgres unless marked, are:
   - its task is written with its run's row;
   - `ModelCalled` is written after the `after_model` hook, with the assistant message;
   - each tool turn of a recoverable run writes its `paused_turns` row and marks, and a failed prepare or `started` write fails those calls (FR-202);
-  - `ToolCalled` carries `idempotency_key`, and an MCP call sends it as metadata;
-  - each manifest's `tools_sent` entry carries `idempotent`;
+  - `ToolCalled` carries `idempotency_key` (on both stores), and an MCP call sends it as metadata;
+  - each manifest's `tools_sent` entry carries `idempotent` and `mcp`;
+  - a task that cannot be stored fails the run before its row is written, leaving no row and no events, where before it left a failed run with its events (FR-202's "no run exists without its task");
+  - the order of a parallel batch's `ToolCalled` events, which follow the order its calls finish (FR-44), may differ from before (on both stores);
   - a paused run resumed with a started call that has no result now has an unknown cost (FR-204). The existing tests pass, with only the edits listed in the review prompts, each made by the milestone that names it, as NFR-55 states. The edits expected:
   - `tests/conftest.py`'s tracked tables and the last-migration assertion, for `0032`;
   - `EXPECTED_EXAMPLES`, for examples 49 and 50;
@@ -1706,6 +1708,8 @@ revised after the draft's read-only review.
   - FR-151's reaping test of a killed `Runner`'s workspace (P6-D28);
   - tests comparing whole `ToolCalled` payloads, manifests' `tools_sent`, or the order of `ModelCalled` and the `after_model` hook;
   - M58's atomic-pause-write removal, now of an update;
+  - the MCP module's inventory of waits, for the calls that now carry the key;
+  - `tests/test_persistence.py`'s unfit values of `start_run`, for `task`;
   - AC-115's checks of a resumed paused run's cost, where a call was started.
 - NFR-61: The turn record's writes are counted and bounded. A tool turn writes one combined write for its assistant message, one per batch before the first awaiting approval, two per call, one per pause and one TOOL message, gated exactly by example 49's count. The time spent inside those store calls is measured over at least 200 calls and reported as a median by example 49, gated under 50 ms on the gate machine. A `finished` merge rewrites the row's `finished` value, so its cost grows with the turn's results, bounded by the tool output cap (FR-30), declared.
 - NFR-62: A recovered run never repeats a side effect it may already have caused (extending NFR-57 to running runs). The only work run again is a model call, which has no side effect, a started call of a tool declared idempotent, with its same key, and the `before_tool` hooks of a batch whose prepare record was not yet written (FR-202, declared).

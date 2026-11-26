@@ -27,7 +27,9 @@ import contextlib
 import copy
 import dataclasses
 import inspect
+import uuid
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -61,6 +63,19 @@ from .primitives import (
     checked_provenance,
     unstorable_reason,
 )
+
+
+# FR-203 (M59): the idempotency key of the call being prepared or run, set by the run's loop around
+# each call (a batch's tasks copy it when created) and read here and by the MCP client. Unset for a
+# ToolExecutor driven without the loop, whose calls carry none.
+CALL_KEY: ContextVar[str | None] = ContextVar("agentsdk_call_key", default=None)
+_KEY_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "agentsdk:idempotency-key:v1")
+
+
+def idempotency_key(run_id: str, number: int, position: int) -> str:
+    """FR-203: a call's key, from its run, its assistant message's number (sequence_no on Postgres, its
+    1-based place in the history in memory) and its 0-based position among that message's calls."""
+    return str(uuid.uuid5(_KEY_NAMESPACE, f"{run_id}/{number}/{position}"))
 from .timings import elapsed_ms, now_ns, wall_clock
 from .tools import DEFAULT_MAX_OUTPUT_CHARS, ApprovalPolicy, ApprovedCall, Tool, ToolOutput, ToolRegistry
 
@@ -411,16 +426,17 @@ class ToolExecutor:
         return interruption
 
     async def resumed(self, call: ToolCall, interruption_id: str | None = None,
-                      request: dict[str, Any] | None = None) -> PreparedCall | Failed:
+                      request: dict[str, Any] | None = None, started: bool = False) -> PreparedCall | Failed:
         """FR-197 (M57): a prepared call of a paused turn, ready for step 6 again. `call` is its
         post-hook call as recorded; only step 1 runs again -- resolved by name and, for an MCP tool,
         checked against the catalog -- so no before_tool hook runs twice. An approved MCP call whose
-        tool's hash is no longer the one approved is blocked (NFR-36)."""
+        tool's hash is no longer the one approved is blocked (NFR-36). FR-203 (M59): a `started` call
+        that cannot be resolved again may have run, so it is OutcomeUnknown -- one result, one ToolCalled."""
         state = _CallState()
         try:
             tool = self._registry.get(call.name)
         except ToolNotFound as exc:
-            return await self._failed(call, exc, state)
+            return await (self.outcome_unknown_call(call) if started else self._failed(call, exc, state))
         state.tool = tool
         blocked = getattr(self._registry, "blocked", None)
         reason = None
@@ -434,7 +450,7 @@ class ToolExecutor:
                 and (tool.spec.configuration or {}).get("tool_hash") != approved_hash:
             reason = f"{call.name} changed since this call was approved"
         if reason is not None:
-            return await self._failed(call, ToolBlocked(reason), state)
+            return await (self.outcome_unknown_call(call) if started else self._failed(call, ToolBlocked(reason), state))
         approved = None if interruption_id is None else ApprovedCall(interruption_id=interruption_id,
                                                                      request=copy.deepcopy(request or {}))
         return PreparedCall(issued=call, tool_call=call, tool=tool, state=state, approved=approved)
@@ -444,6 +460,13 @@ class ToolExecutor:
         return await self._failed(prepared.issued, OutcomeUnknown(
             "this call was started before the run's process stopped; it may or may not have happened"),
             prepared.state, tool_reached=False)
+
+    async def outcome_unknown_call(self, call: ToolCall) -> Failed:
+        """FR-203 (M59): a started MCP call whose tool is not connected when its run resumes: it may have
+        run, and nothing here can run it again."""
+        return await self._failed(call, OutcomeUnknown(
+            "this call was started before the run's process stopped; it may or may not have happened"),
+            _CallState(), tool_reached=False)
 
     async def workspace_lost(self, prepared: PreparedCall) -> Failed:
         """FR-199 (M57): a prepared call of a workspace tool whose run's workspace was lost."""
@@ -625,6 +648,9 @@ class ToolExecutor:
         awaits whatever it is handed -- the rule _invoke already applies to
         tools, for the same reason.
         """
+        key = CALL_KEY.get()
+        if key is not None and "tool_call_id" in payload:
+            payload = {**payload, "idempotency_key": key}  # FR-203 (M59)
         try:
             outcome = self._emit("ToolCalled", payload)
             if inspect.isawaitable(outcome):
@@ -639,6 +665,8 @@ class ToolExecutor:
         if (call_id is not None and dataclasses.is_dataclass(scope)
                 and any(f.name == "tool_call_id" for f in dataclasses.fields(scope))):
             scope = dataclasses.replace(scope, tool_call_id=call_id)
+            if CALL_KEY.get() is not None and any(f.name == "idempotency_key" for f in dataclasses.fields(scope)):
+                scope = dataclasses.replace(scope, idempotency_key=CALL_KEY.get())  # FR-203 (M59)
 
         async def _run() -> Any:
             # Await whatever is awaitable rather than inspecting the callable:
