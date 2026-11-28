@@ -377,6 +377,10 @@ class WorkspaceProvider(Protocol):
 
     async def start_egress(self, handle: WorkspaceHandle) -> None: ...
 
+    # FR-205 (M60): optional, so not declared here -- `release(handle)` removes a spared workspace's
+    # command containers, proxy and network and keeps its volume and snapshots. A provider without
+    # it has nothing removed for a spared workspace, declared.
+
 
 # =================================================================================================
 # FakeProvider (FR-139)
@@ -788,6 +792,7 @@ class FakeProvider:
         self._max_connections = max_connections
         # FR-168 (M46): each snapshot's handle and its copy of the tree, in memory.
         self._snapshots: dict[str, tuple[SnapshotHandle, FakeFiles]] = {}
+        self.released: list[str] = []  # FR-205 (M60): the workspace ids `release` was given
 
     def _proxy(self, space: _FakeWorkspace) -> Proxy:
         async def resolve(host: str, port: int) -> list[str]:
@@ -994,6 +999,22 @@ class FakeProvider:
         space = self._space(handle)
         if space.handle.spec.egress and space.proxy is None:
             space.proxy = self._proxy(space)
+
+    async def release(self, handle: WorkspaceHandle) -> None:
+        """FR-205 (M60): a spared workspace's commands ended and its proxy stopped, its files kept;
+        each release recorded in `released`."""
+        space = self._spaces.get(handle.workspace_id)
+        self.released.append(handle.workspace_id)
+        if space is None:
+            return
+        for command_id in list(space.running):
+            try:
+                await self.kill(handle, command_id)
+            except Exception:  # noqa: BLE001 - one that will not end is abandoned, as remove's kill abandons it
+                pass
+        if space.proxy is not None:
+            proxy, space.proxy = space.proxy, None
+            await proxy.close()
 
     async def list_owned(self, labels: Mapping[str, str]) -> list[WorkspaceHandle]:
         return [s.handle for s in self._spaces.values()

@@ -301,19 +301,36 @@ class AgentLoop:
         if resume is None:
             if not task_stored:  # FR-202 (M59): on Postgres the task was written with the run's row
                 await store(self._sessions.append, run_id, Message(role=Role.USER, content=task))
-        else:
-            # FR-197 (M57): a resumed run first ends its paused turn, then continues from the turn
-            # after the last its events record.
+        re_asked = False
+        if resume is not None:
+            # FR-197 (M57), FR-204 (M60): a resumed run continues from its last stored step -- a turn
+            # record (paused or not) ends its turn; a last message that ends the run ends it; otherwise
+            # the next turn's model call, its turn the one after the last its events record.
             control.turns = resume.turn
             history = await store(self._sessions.history, run_id)
-            calls = next(m for m in reversed(history) if m.role is Role.ASSISTANT).tool_calls
-            results = await self._execute_tool_calls(run_id, calls, principal_context, resumed=resume)
-            await self._append_tool(run_id, results)
-            if getattr(resume, "workspace_lost", False):
-                # FR-199: the model's next turn is told, in a message the SDK writes.
-                await store(self._sessions.append, run_id, Message(role=Role.USER, content=WORKSPACE_LOST))
+            lost = getattr(resume, "workspace_lost", False)
+            last = getattr(resume, "last", None) or {}
+            if resume.paused is not None:
+                calls = next(m for m in reversed(history) if m.role is Role.ASSISTANT).tool_calls
+                results = await self._execute_tool_calls(run_id, calls, principal_context, resumed=resume)
+                await self._append_tool(run_id, results, lost=resume.workspace_id if lost else None)
+            else:
+                if history and history[-1].role is Role.ASSISTANT and (
+                        not history[-1].tool_calls or last.get("stop_reason") in {s.value for s in _UNFINISHED}):
+                    # FR-204: the loop's decision after that message, made again from it and its ModelCalled
+                    # -- first, so a run it ends makes no model call and is told of no loss (pre-review F2).
+                    ended = await self._ended(run_id, meter, history[-1], _stop(last.get("stop_reason")),
+                                              resume.turn, re_asked)
+                    if ended is not None:
+                        if lost:
+                            # FR-204 (M60 review A8): the loss recorded, with no notice to a model never called.
+                            await self._record_lost(run_id, [], resume.workspace_id, notice=False)
+                        return ended
+                    re_asked = True
+                if lost:
+                    # FR-204: the loss recorded once, before the next model call, with no turn record.
+                    await self._record_lost(run_id, [], resume.workspace_id)
 
-        re_asked = False
         for turn in range(1 if resume is None else resume.turn + 1, max_turns + 1):
             control.turns = turn
             control.checkpoint()
@@ -444,38 +461,12 @@ class AgentLoop:
                 self._recorded = record
             self._turn_number = self._number(self._pause_seq, stored)
 
-            unfinished = _UNFINISHED.get(response.stop_reason)
-            if unfinished is not None:
-                # Recorded above -- the message and its event -- so the trace
-                # shows what the model produced. Nothing in it executes.
-                return _outcome(meter, response.message.content, turn, error=unfinished)
-
-            if not response.tool_calls:
-                # FR-71: a node that asked for structured output gets one re-ask, with
-                # the validation error put to the model and the invalid answer left in
-                # the history, so the failure is inspectable afterwards (AC-57). The
-                # re-ask is another turn, so it draws on the same reservation and the
-                # same turn limit; a second failure ends the node.
-                if self._output_schema is not None:
-                    problem = schema_problem(response.message.content, self._output_schema)
-                    if problem is not None:
-                        if re_asked:
-                            return _outcome(
-                                meter, response.message.content, turn, error="output_contract_violation"
-                            )
-                        re_asked = True
-                        await store(
-                            self._sessions.append,
-                            run_id,
-                            Message(role=Role.USER, content=(
-                                "That answer did not match the required JSON schema: "
-                                f"{problem}. Reply with JSON that validates against the schema, and nothing else."
-                            )),
-                        )
-                        continue
-                if control.failure is not None:
-                    return _outcome(meter, response.message.content, turn, error=control.failure)
-                return _outcome(meter, response.message.content, turn)
+            if response.stop_reason in _UNFINISHED or not response.tool_calls:
+                ended = await self._ended(run_id, meter, response.message, response.stop_reason, turn, re_asked)
+                if ended is not None:
+                    return ended
+                re_asked = True
+                continue
 
             # FR-50: none of this response's calls starts once the run has been
             # asked to stop. They were not begun, so they get no results.
@@ -484,6 +475,33 @@ class AgentLoop:
             await self._append_tool(run_id, results)
 
         return _outcome(meter, None, max_turns, exhausted_turns=True)
+
+    async def _ended(self, run_id: str, meter: RunMeter, message: Message, stop_reason: StopReason, turn: int,
+                     re_asked: bool) -> LoopOutcome | None:
+        """The loop's decision after an assistant message whose calls will not run: the run's outcome,
+        or None when a re-ask was appended and the run goes on. Made again from a stored message by a
+        recovery (FR-204, M60)."""
+        unfinished = _UNFINISHED.get(stop_reason)
+        if unfinished is not None:
+            # Recorded already -- the message and its event -- so the trace shows what the model
+            # produced. Nothing in it executes.
+            return _outcome(meter, message.content, turn, error=unfinished)
+        # FR-71: a node that asked for structured output gets one re-ask, with the validation error put
+        # to the model and the invalid answer left in the history, so the failure is inspectable
+        # afterwards (AC-57). The re-ask is another turn, so it draws on the same reservation and the
+        # same turn limit; a second failure ends the node.
+        if self._output_schema is not None:
+            problem = schema_problem(message.content, self._output_schema)
+            if problem is not None:
+                if re_asked:
+                    return _outcome(meter, message.content, turn, error="output_contract_violation")
+                await self._control.store(self._sessions.append, run_id, Message(role=Role.USER, content=(
+                    "That answer did not match the required JSON schema: "
+                    f"{problem}. Reply with JSON that validates against the schema, and nothing else.")))
+                return None
+        if self._control.failure is not None:
+            return _outcome(meter, message.content, turn, error=self._control.failure)
+        return _outcome(meter, message.content, turn)
 
     def _model_called(
         self, turn: int, request: ModelRequest, response: ModelResponse, started_at: Any,
@@ -635,22 +653,28 @@ class AgentLoop:
         prepared: dict[int, PreparedCall] = {}
         approvals: dict[int, RunInterruption] = {}
         try:
+            batches = self._batches(list(enumerate(tool_calls)))
             if resumed is not None:
-                await self._continue_paused(run_id, resumed, tool_calls, outcomes, prepared, approvals)
-                batches = []
-            else:
-                batches = self._batches(list(enumerate(tool_calls)))
+                # FR-197: a paused row's turn ends in _continue_paused; an unpaused one's (FR-204, M60)
+                # goes on below, batch by batch, its calls not yet prepared prepared now.
+                if await self._continue_paused(run_id, resumed, tool_calls, outcomes, prepared, approvals):
+                    batches = []
+            lost = resumed is not None and getattr(resumed, "workspace_lost", False)
             for position, batch in enumerate(batches):
-                await self._prepare_batch(batch, principal_context, outcomes, prepared, approvals)
+                fresh = await self._prepare_batch(batch, principal_context, outcomes, prepared, approvals)
+                if lost:
+                    await self._lose_workspace_calls(fresh, outcomes, prepared, approvals)
                 if not any(index in approvals for index, _ in batch):
-                    await self._record_prepared(batch, outcomes, prepared)
+                    await self._record_prepared(batch, outcomes, prepared, fresh)
                     await self._run_ready(batch, outcomes, prepared)
                     continue
                 # FR-114, P4-D13: from the first call requiring approval, every call of the
                 # turn is prepared, every approval of the turn is asked at once, and the
                 # calls run in issue order once every decision is in.
                 for later in batches[position + 1:]:
-                    await self._prepare_batch(later, principal_context, outcomes, prepared, approvals)
+                    fresh = await self._prepare_batch(later, principal_context, outcomes, prepared, approvals)
+                    if lost:
+                        await self._lose_workspace_calls(fresh, outcomes, prepared, approvals)
                 decisions = await self._approve(run_id, approvals, prepared, outcomes)
                 for later in batches[position:]:
                     for index, _ in later:
@@ -670,9 +694,18 @@ class AgentLoop:
             # FR-116, P4-D14: a cancelled wait decides each pending interruption cancel -- on a resume,
             # each it found pending too, read or not yet (M58: a cancel mid-read left the rest undecided).
             await self._cancel_approvals(approvals, resumed)
+            # FR-204 (pre-review F3): a call the stopped process started and this recovery had not yet
+            # settled may have run, so it is OutcomeUnknown, never "cancelled before it started".
+            started = set(resumed.paused["started"]) if resumed is not None and resumed.paused is not None else set()
             try:
                 for index, call in enumerate(tool_calls):
-                    if index not in outcomes:
+                    if index not in outcomes and index in started:
+                        with self._keyed(index):
+                            outcomes[index] = await (self._executor.outcome_unknown(prepared[index]) if index in prepared
+                                                     else self._executor.outcome_unknown_call(call))
+                        await self._control.store(self._events.emit, EventType.TOOL_OUTCOME_UNKNOWN,
+                                                  {"tool_call_id": call.id, "tool": call.name})
+                    elif index not in outcomes:
                         with self._keyed(index):
                             outcomes[index] = await self._executor.cancelled(prepared.get(index, call))
                 await self._append_tool(run_id, _results(outcomes, len(tool_calls)))
@@ -718,12 +751,18 @@ class AgentLoop:
         outcomes: dict[int, ToolExecutionOutcome],
         prepared: dict[int, PreparedCall],
         approvals: dict[int, RunInterruption],
-    ) -> None:
+    ) -> list[int]:
         """Every call's steps 1 to 5 in issue order on this thread (FR-44): the call
         ready for step 6, the outcome of one that stopped before it, or, for one that
-        requires approval, its call and its interruption (FR-113)."""
+        requires approval, its call and its interruption (FR-113). A call already prepared or ended --
+        by a recovery's turn record (FR-204) -- is left as it is, its hooks not run again. Returns the
+        positions prepared here."""
         control = self._control
+        fresh = []
         for index, call in batch:
+            if index in prepared or index in outcomes:
+                continue
+            fresh.append(index)
             control.checkpoint()
             with self._keyed(index):
                 item = await self._executor.prepare(call, principal_context)
@@ -734,20 +773,36 @@ class AgentLoop:
                 approvals[index] = item.interruption
             else:
                 outcomes[index] = item
+        return fresh
+
+    async def _lose_workspace_calls(self, fresh: list[int], outcomes: dict[int, ToolExecutionOutcome],
+                                    prepared: dict[int, PreparedCall], approvals: dict[int, RunInterruption]) -> None:
+        """FR-204 (M60): a recovered run's workspace was lost, so each call of a workspace tool prepared
+        now fails WorkspaceLost and none of them asks for approval."""
+        from .workspace.tools import NAMES
+
+        for index in fresh:
+            if index in prepared and index not in outcomes and prepared[index].tool.spec.name in NAMES:
+                approvals.pop(index, None)
+                outcomes[index] = await self._finish(index, await self._keyed_call(
+                    index, self._executor.workspace_lost, prepared[index]))
 
     async def _record_prepared(
         self,
         batch: list[tuple[int, ToolCall]],
         outcomes: dict[int, ToolExecutionOutcome],
         prepared: dict[int, PreparedCall],
+        fresh: list[int] | None = None,
     ) -> None:
         """FR-202 (M59): a recorded turn's batch, prepared and not awaiting approval, is written --
         each call's post-hook ToolCall and the result of each refused at steps 1 to 5 -- before any of
         it reaches step 6. If the write fails, every call of the batch still to run fails, none runs."""
         if not self._recorded:
             return
-        ready = {index: prepared[index].tool_call for index, _ in batch if index in prepared and index not in outcomes}
-        refused = {index: outcomes[index].result for index, _ in batch if index in outcomes}
+        # FR-204 (M60): only the calls prepared now; a recovery's are in the record already.
+        mine = [index for index, _ in batch] if fresh is None else fresh
+        ready = {index: prepared[index].tool_call for index in mine if index in prepared and index not in outcomes}
+        refused = {index: outcomes[index].result for index in mine if index in outcomes}
         if not ready and not refused:
             return
         try:
@@ -806,14 +861,17 @@ class AgentLoop:
         outcomes: dict[int, ToolExecutionOutcome],
         prepared: dict[int, PreparedCall],
         approvals: dict[int, RunInterruption],
-    ) -> None:
-        """FR-197, FR-198 (M57): the rest of a paused turn whose process stopped. Its finished results
-        are kept in position; each prepared call is resolved again with no before_tool hook; one left
-        started is reported OutcomeUnknown unless its tool is idempotent, when it runs again; the
-        pending decisions are awaited as the turn's own wait awaits them; the rest run in issue order."""
+    ) -> bool:
+        """FR-197, FR-198 (M57): the rest of a turn whose process stopped. Its finished results are
+        kept in position; each prepared call is resolved again with no before_tool hook; one left
+        started is reported OutcomeUnknown unless its tool is idempotent, when it runs again. A paused
+        row's pending decisions are then awaited as the turn's own wait awaits them, and the rest run
+        in issue order: True. An unpaused row (FR-204, M60) returns False once its calls are resolved,
+        and the caller prepares and runs the rest, batch by batch."""
         control = self._control
         paused = resumed.paused
-        self._pause_seq, self._paused, self._recorded = paused["sequence_no"], True, True
+        self._pause_seq, self._recorded = paused["sequence_no"], True
+        self._paused = bool(paused.get("paused", True))  # FR-202: RunControl.paused follows the row's flag
         self._turn_number = paused["sequence_no"]  # FR-203: the keys the turn's calls had
         for index, result in paused["finished"].items():
             outcomes[index] = Completed(result=result)
@@ -863,7 +921,17 @@ class AgentLoop:
                         await self._cancel_approvals({index: item})
         asked = set(getattr(resumed, "input_calls", ()))
         for index in paused["started"]:
-            if index in outcomes or index not in prepared:
+            if index in outcomes:
+                continue
+            if index not in prepared:
+                if index not in paused["prepared"] and index < len(tool_calls):
+                    # FR-204 (M60): started with no prepared entry -- it may have run, and nothing
+                    # records what it was run as.
+                    call = tool_calls[index]
+                    outcomes[index] = await self._keyed_call(index, self._executor.outcome_unknown_call, call)
+                    await control.store(self._events.emit, EventType.TOOL_OUTCOME_UNKNOWN,
+                                        {"tool_call_id": call.id, "tool": call.name})
+                    await self._finish(index, outcomes[index])
                 continue
             spec = prepared[index].tool.spec
             recorded = getattr(resumed, "idempotent", None) or {}
@@ -879,6 +947,8 @@ class AgentLoop:
                                 {"tool_call_id": prepared[index].issued.id, "tool": prepared[index].tool.spec.name})
             await self._finish(index, outcomes[index])  # after its event: a second resume repeats neither
         self._announced = set(getattr(resumed, "announced", ()))  # pre-review F4-1
+        if not self._paused:
+            return False
         decisions = await self._approve(run_id, approvals, prepared, outcomes, recorded=True) if approvals else {}
         for batch in self._batches(list(enumerate(tool_calls))):
             for index, _ in batch:
@@ -889,14 +959,33 @@ class AgentLoop:
             if self._confirm is not None and any(index not in outcomes for index, _ in batch):
                 await self._confirm()
             await self._run_ready(batch, outcomes, prepared)
+        return True
 
-    async def _append_tool(self, run_id: str, results: Sequence[ToolResult]) -> None:
+    async def _append_tool(self, run_id: str, results: Sequence[ToolResult], lost: str | None = None) -> None:
         """FR-196, FR-193: a turn's TOOL message removes its paused_turns row in its own transaction,
         so the paused flag is cleared first, and aclose() never detaches a run left without its row.
-        The loop's only TOOL message write (M57 round 1 F1: every site, the cancelled turn's too)."""
+        The loop's only TOOL message write (M57 round 1 F1: every site, the cancelled turn's too).
+        With `lost`, a recovered run's lost workspace (FR-204, M60) is recorded in its transaction."""
         self._paused = False
         self._recorded = False  # FR-202 (M59): the TOOL message removes the turn's row, paused or not
-        await self._control.store(self._sessions.append, run_id, Message(role=Role.TOOL, tool_results=tuple(results)))
+        message = Message(role=Role.TOOL, tool_results=tuple(results))
+        if lost is not None:
+            await self._record_lost(run_id, [message], lost)
+            return
+        await self._control.store(self._sessions.append, run_id, message)
+
+    async def _record_lost(self, run_id: str, messages: list[Message], workspace_id: str | None, *,
+                           notice: bool = True) -> None:
+        """FR-199 (M57), FR-204 (M60): the model's next turn is told its workspace was lost, in a message
+        the SDK writes -- on Postgres with the loss itself, in one transaction, so a second recovery
+        writes no second notice. A run ending from its stored message records the loss alone."""
+        messages = [*messages, Message(role=Role.USER, content=WORKSPACE_LOST)] if notice else list(messages)
+        combined = getattr(self._sessions, "append_lost", None)
+        if combined is not None and workspace_id is not None:
+            await self._control.store(combined, run_id, messages, workspace_id)
+            return
+        for message in messages:
+            await self._control.store(self._sessions.append, run_id, message)
 
     async def _finish(self, index: int, outcome: ToolExecutionOutcome) -> ToolExecutionOutcome:
         """FR-196: an outcome decided without running -- rejected, failed re-resolution, workspace lost,
@@ -1327,6 +1416,14 @@ def schema_problem(text: str | None, schema: dict[str, Any]) -> str | None:
     except Exception as exc:  # noqa: BLE001 - a schema that cannot judge judges nothing
         return f"the schema could not be applied ({type(exc).__name__})"
     return None
+
+
+def _stop(value: str | None) -> StopReason:
+    """A stored ModelCalled's stop reason (FR-204); one this version does not know is a finished stop."""
+    try:
+        return StopReason(value)
+    except ValueError:
+        return StopReason.END_TURN
 
 
 def _outcome(meter: RunMeter, output: str | None, turns: int, **fields: Any) -> LoopOutcome:

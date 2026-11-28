@@ -464,6 +464,19 @@ class RunResult:
 
 
 @dataclass(frozen=True)
+class RecoverableRun:
+    """FR-205 (M60): a top-level running run whose lease lapsed (`lapsed_at`, None for a null lease),
+    its previous `owner`, whether its turn record is `paused`, and `refusal`, the reason `resume` would
+    refuse it before comparing a spec (`plan`, `budget_lease`, `no lease`, `no turn record`), or None."""
+
+    run_id: str
+    owner: str | None
+    lapsed_at: datetime | None
+    paused: bool
+    refusal: str | None
+
+
+@dataclass(frozen=True)
 class _OpenedRun:
     """Everything a run needs that is decided before it starts."""
 
@@ -1234,10 +1247,37 @@ class Runner:
         stored = state["manifest"]
         if set(stored.get("budget_reservations") or {}) - {SINGLE_RUN}:
             raise RunNotResumable("budget_lease")
-        if not state["paused"]:
-            raise RunNotResumable("not paused")
+        # FR-204 (M60): a running run is recovered as a paused one is resumed, unless it was written
+        # before M55 (no lease) or before M59 (a turn whose calls would run, with no record of them).
+        if state["no_lease"]:
+            raise RunNotResumable("no lease")
+        if state["last"]["no_record"]:
+            raise RunNotResumable("no turn record")
         if state["lease_live"]:
             raise RunNotResumable("live lease")
+        if state["ended"] is not None:
+            # FR-204 (M60 review A1): its terminal event stored and its row not -- finished from the event,
+            # before the spec is compared, writing no event and making no call (FR-50).
+            usage = await self._event_usage(run_id)
+            ended = await asyncio.to_thread(runs.finish_stored, run_id, config.tenant_id, config.project_id,
+                                            opened.scope.owner, self._lease_seconds, usage)
+            if ended is None:
+                raise RunNotResumable("claimed")
+            status, reason, output = ended
+            result = RunResult(status=RunStatus(status), output=output, events=(), usage=usage, run_id=run_id,
+                               error=reason, cost_usd=None)
+            control = RunControl()
+            control.loop = asyncio.get_running_loop()
+            handle = RunHandle(run_id, control, opened.meter, runner=self,
+                               tenant_id=config.tenant_id, project_id=config.project_id)
+            handle._resumed = True
+
+            async def stored_result() -> RunResult:
+                return result
+
+            control.task = control.loop.create_task(stored_result())
+            control.task.add_done_callback(handle._finished)
+            return handle
         mismatch = self._resume_mismatch(spec, config, opened, stored, state)
         if mismatch is not None:
             raise RunNotResumable(f"mismatch: {mismatch}")
@@ -1251,7 +1291,7 @@ class Runner:
         self._lease_renewer().hold(run_id, opened.scope.owner, control.lose)
         try:
             opened = replace(opened, resume=await asyncio.to_thread(
-                self._rebuilt, run_id, config, opened, previous_owner, orphans, stored))
+                self._rebuilt, run_id, config, opened, previous_owner, orphans, stored, state["last"]))
         except BaseException:
             self._lease_renewer().release(run_id)
             raise
@@ -1264,13 +1304,108 @@ class Runner:
 
         handle._resumed = True  # its stream starts at RunResumed, numbered on from the run's events
         # Pre-review (Sonnet F3): in its paused turn, and its owner's, from the start, so aclose()
-        # before its task has begun detaches it.
-        control.paused, control.owner = True, opened.scope.owner
+        # before its task has begun detaches it. FR-202 (M60): only a paused row's run is paused; a
+        # recovered running run is cancelled by aclose() as any running run is.
+        resumed = opened.resume.paused
+        control.paused, control.owner = bool(resumed and resumed["paused"]), opened.scope.owner
         self._live[run_id] = (events, control, config)  # aclose() sees it before its task begins
         control.task = loop.create_task(self._drive(spec, "", config, opened, events, control),
                                         context=unbound_context())
         control.task.add_done_callback(handle._finished)
         return handle
+
+    async def recoverable(self, tenant_id: str, project_id: str, limit: int = 100) -> list[RecoverableRun]:
+        """FR-205 (M60): the tenancy's top-level running runs whose lease has lapsed by the database's
+        clock, or is null, newest lapse first, null leases last, ties by run_id -- each with the reason
+        `resume` would refuse it before comparing a spec, or None. Writes nothing."""
+        from .errors import RunNotResumable
+
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be an int from 1 to 1000")
+        if not self._leased():
+            raise RunNotResumable("in-memory store")
+        found = await asyncio.to_thread(self._persistence.runs.recoverable, tenant_id, project_id, limit)
+        return [RecoverableRun(**row) for row in found]
+
+    async def abandon(self, run_id: str, tenant_id: str, project_id: str, reason: str | None = None) -> RunResult:
+        """FR-205 (M60, P6-D27): a listed run ended `cancelled`, whatever its refusal, without its spec,
+        in one transaction that begins with FR-197's claim (a null lease accepted), as its new owner:
+        its pending interruptions decided `cancel`; each call of its turn without a result given one,
+        `OutcomeUnknown` for a started call and `ToolCancelled` for the rest, in one TOOL message with
+        their ToolCalled events; RunCancelled with `reason` (or `abandoned`); the terminal row with
+        cost_usd None; its running children cancelled. Then its workspace is removed if this Runner's
+        provider holds it. Refused as `resume` refuses -- `unknown`, `ended`, `child`, `live lease`,
+        `claimed`, the in-memory store -- before anything is written."""
+        from .errors import OutcomeUnknown, RunNotResumable, ToolCancelled
+        from .executor import idempotency_key
+        from .leases import new_owner
+        from .primitives import ToolResult
+
+        if not self._leased():
+            raise RunNotResumable("in-memory store")
+        run_id = str(run_id)
+        runs = self._persistence.runs
+        state = await asyncio.to_thread(runs.resume_state, run_id, tenant_id, project_id)
+        if state is None:
+            raise RunNotResumable("unknown")
+        if run_id in self._live:
+            raise RunNotResumable("live lease")
+        if state["status"] != "running":
+            raise RunNotResumable("ended")
+        if state["parent_run_id"] is not None:
+            raise RunNotResumable("child")
+        if state["lease_live"]:
+            raise RunNotResumable("live lease")
+        usage = await self._event_usage(run_id)
+
+        def settle(calls: list[Any], finished: dict[int, Any], started: set[int],
+                   number: int | None) -> list[tuple[Any, Any]]:
+            settled = []
+            for position, call in enumerate(calls):
+                if position in finished:
+                    settled.append((finished[position], None))
+                    continue
+                # abandon has no spec, so every started call is treated as possibly run
+                error = (OutcomeUnknown("this call was started before the run's process stopped; it may or may"
+                                        " not have happened") if position in started
+                         else ToolCancelled("the run was abandoned before this tool call started"))
+                content = describe_exception(error)
+                settled.append((ToolResult(tool_call_id=call.id, content=content, is_error=True,
+                                           provenance=ContentProvenance.executor_error(type(error).__name__)),
+                                {"tool_call_id": call.id, "name": call.name, "is_error": True,
+                                 "error_type": type(error).__name__, "original_length": len(content),
+                                 "truncated": False, "started_at": None, "duration_ms": 0.0, "queued_ms": 0.0,
+                                 # FR-203 (M60 review A2): the key an operator reconciles the call with
+                                 "idempotency_key": None if number is None else idempotency_key(run_id, number,
+                                                                                                position)}))
+            return settled
+
+        done = await asyncio.to_thread(runs.abandon, run_id, tenant_id, project_id, new_owner(self._runner_id),
+                                       self._lease_seconds, reason or "abandoned", usage, settle)
+        if done is None:
+            raise RunNotResumable("claimed")
+        _, events, stored = done
+        workspace = await asyncio.to_thread(runs.run_workspace, run_id)
+        if workspace is not None and self._workspaces is not None:
+            # FR-205: removed here if this Runner's provider holds it; otherwise reaping removes it, the
+            # run having ended.
+            with contextlib.suppress(Exception):
+                await self._workspaces.remove_abandoned(tenant_id, project_id, workspace[0])
+        if stored is not None:
+            # FR-205 (M60 review A1): finished from its stored terminal event, with its stored status.
+            status, error, output = stored
+            return RunResult(status=RunStatus(status), output=output, events=(), usage=usage, run_id=run_id,
+                             error=error, cost_usd=None)
+        return RunResult(status=RunStatus.CANCELLED, output=None, events=tuple(events), usage=usage, run_id=run_id,
+                         error=reason or "abandoned", cost_usd=None)
+
+    async def _event_usage(self, run_id: str) -> Usage:
+        """FR-204, FR-205: a run's usage, what its ModelCalled events hold."""
+        usage = Usage()
+        for _, event_type, payload in await asyncio.to_thread(self._persistence.runs.spend_events, [run_id]):
+            if event_type == "ModelCalled":
+                usage = usage + Usage(**payload.get("usage") or {})
+        return usage
 
     def _resume_mismatch(self, spec: AgentSpec, config: RunConfig, opened: _OpenedRun,
                          stored: dict[str, Any], state: dict[str, Any]) -> str | None:
@@ -1314,7 +1449,7 @@ class Runner:
         return None
 
     def _rebuilt(self, run_id: str, config: RunConfig, opened: _OpenedRun, previous_owner: str | None,
-                 orphans: list[str], stored: dict[str, Any] | None = None) -> Any:
+                 orphans: list[str], stored: dict[str, Any] | None = None, last: dict[str, Any] | None = None) -> Any:
         """FR-197: on a worker thread -- the run's spend, usage and turns from its events and its
         descendants', charged to its rebuilt budget; and its paused turn. First its orphans end
         `cancelled` and its own input requests still pending are decided `cancel` (FR-198), as its
@@ -1338,7 +1473,8 @@ class Runner:
                     opened.meter.record(usage, cost)
                 if config.budget_lease is not None:
                     config.budget_lease.charge(usage, cost)
-                if own and payload.get("turn") is not None:
+                # FR-204 (M60): turns counted without compaction calls, which carry the coming turn's number.
+                if own and payload.get("turn") is not None and payload.get("purpose") != "compaction":
                     turn = max(turn, int(payload["turn"]))
             elif cost is not None:  # WorkspaceCommandEnded with a priced command
                 if own:
@@ -1346,10 +1482,20 @@ class Runner:
                 if config.budget_lease is not None:
                     config.budget_lease.charge(None, cost)
         paused = runs.paused_turn(run_id)
-        pending = paused["undecided"]
+        pending = paused["undecided"] if paused is not None else []
+        # FR-204 (M60, P6-D26): recovered from anything but a clean pause -- its row paused, no started
+        # call without a result -- the run's cost is unknown from here on; the budget is charged from
+        # the events alone, never with an unknown.
+        recovered = paused is None or not paused["paused"] or bool(paused["started"])
+        # Pre-review F1: unknown from then on -- an earlier recovery's unknown survives a later clean pause.
+        recovered = recovered or runs.recovered_before(run_id)
+        if recovered:
+            opened.meter.record(Usage(), None)
+        turn = max(turn, (last or {}).get("turn") or 0)  # a message with no ModelCalled of its own
         workspace = runs.run_workspace(run_id)
         announced = runs.announced_decisions(run_id)
         return SimpleNamespace(turn=turn, paused=paused, previous_owner=previous_owner, orphans=orphans,
+                               recovered=recovered, last=last or {},
                                pending=pending, children=len(descendants), tenant_id=config.tenant_id,
                                project_id=config.project_id, input_calls=input_calls,
                                tasks=sum(1 for _, parent in tree if parent == run_id),
@@ -1864,7 +2010,8 @@ class Runner:
             # FR-197: the resumed handle's stream starts here; the manifest is not rewritten.
             await control.store(events.emit, EventType.RUN_RESUMED, {
                 "previous_owner": resume.previous_owner, "owner": scope.owner,
-                "pending_interruption_ids": list(resume.pending)})
+                "pending_interruption_ids": list(resume.pending),
+                "recovered": resume.recovered})  # FR-204 (M60): true exactly when the cost became unknown
             workspace = self._workspace_runs.get(run_id)
             if workspace is not None and resume.workspace_id is not None:
                 # FR-199 (M57): reattached when its provider still has it; otherwise lost, and its

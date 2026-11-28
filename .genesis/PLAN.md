@@ -4,7 +4,7 @@
 
 - workflow: new-product
 - phase: build
-- plan approval: siva-rgb (owner) at 2026-11-26T03:33:34.548Z
+- plan approval: siva-rgb (owner) at 2026-11-27T16:27:26.060Z
 
 ## Tasks
 
@@ -530,15 +530,15 @@
 
 ### M60-crash-recovery — A top-level run killed while running is listed recoverable and resumed by another process from its last stored step, repeating no side effect but idempotent calls with their keys, or abandoned in one transaction, its workspace kept and its dead containers released (example 49)
 
-- state/risk: active / high
+- state/risk: done / high
 - requirements: FR-204, FR-205, FR-206, AC-118, NFR-61, NFR-62, NFR-63
 - scope: not bounded
-- gates: unit: .venv\Scripts\python.exe -m pytest tests/test_crash_recovery.py -q -p no:cacheprovider, regression: .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider, docker: .venv\Scripts\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py -m docker -q -p no:cacheprovider, independent-review: pending
+- gates: unit: .venv\Scripts\python.exe -m pytest tests/test_crash_recovery.py -q -p no:cacheprovider, regression: .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider, docker: .venv\Scripts\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py -m docker -q -p no:cacheprovider, independent-review: pass
 - next: Run the task pre-flight.
 
 ### M61-recovery-contention — General agents of two tenancies in several processes, killed at random while running, paused and recovering, are each recovered exactly once or abandoned once with nothing repeated or crossed, Phase 6 increment 2 exit signal
 
-- state/risk: queued / high
+- state/risk: active / high
 - requirements: FR-207, AC-119, NFR-60, NFR-62, NFR-63
 - scope: not bounded
 - gates: unit: .venv\Scripts\python.exe -m pytest tests/test_recovery_contention.py -q -p no:cacheprovider, regression: .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider, docker: .venv\Scripts\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py -m docker -q -p no:cacheprovider, independent-review: pending

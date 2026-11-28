@@ -51,6 +51,7 @@ from pathlib import Path
 from agentsdk import AgentSpec, Message, Role, RunConfig, RunStatus, Runner
 from agentsdk.budget import BudgetPolicy
 from agentsdk.context_policy import ContextPolicy
+from agentsdk.errors import RunLeaseLost
 from agentsdk.events import EventType
 from agentsdk.identity import PrincipalContext
 from agentsdk.model import ModelResponse, StopReason, Usage
@@ -460,8 +461,8 @@ async def kill_a_runner(chosen, tenant: str, project: str, store: str, persisten
         return workspace_id, run_id, witness, None
     dead = Runner({"sleeper": Sleeper()}, workspace_provider=chosen, persistence=persistence)
     dead._workspaces.owner = _dead_label()
-    # Its run's lease, too, is held as the gone process (FR-199, M57): a killed Runner's unlapsed
-    # lease spares nothing from reaping, and a live process's would.
+    # Its run's lease, too, is held as the gone process (FR-199, M57). From M60 (P6-D28) a crashed
+    # run's workspace is spared until the run ends, so it is abandoned below before the next Runner reaps.
     from agentsdk import leases
 
     real_owner = leases.new_owner
@@ -479,6 +480,30 @@ async def kill_a_runner(chosen, tenant: str, project: str, store: str, persisten
             witness = await running_in(chosen, "agentsdk.workspace", workspace_id)
         await asyncio.sleep(0.02)
     return workspace_id, handle.run_id, witness, (dead, handle)
+
+
+async def abandon_the_killed_run(persistence, tenant: str, project: str, run_id, in_process) -> None:
+    """M60 (FR-205, P6-D28): a crashed run's workspace is kept until the run ends, so a run nobody will
+    recover is abandoned once its lease lapses -- by a Runner without the workspace provider, so the
+    next Runner's reaping is still what removes its workspace. In memory there is no lease to lapse."""
+    if persistence is None or run_id is None:
+        return
+    from agentsdk.errors import RunNotResumable
+
+    if in_process is not None:
+        dead, handle = in_process
+        dead._live[handle.run_id][1].lose("killed by example 36")  # its process stops writing
+    store_only = Runner({"sleeper": Sleeper()}, persistence=persistence)
+    deadline = time.monotonic() + 90
+    async with store_only:
+        while True:
+            try:
+                await store_only.abandon(run_id, tenant, project, reason="example 36: killed, never recovered")
+                return
+            except RunNotResumable as exc:
+                if exc.reason != "live lease" or time.monotonic() > deadline:
+                    raise
+            await asyncio.sleep(1)
 
 
 async def child_runner(tenant: str, project: str, store: str) -> None:
@@ -559,6 +584,7 @@ async def demonstrate(runner: Runner, orchestrator: Orchestrator, chosen, *, mod
     dead_workspace, dead_run, dead_witness, in_process = await kill_a_runner(
         chosen, tenant, dead_project, store, persistence)
     say(f"killed Runner: run {dead_run}, workspace {dead_workspace}: {dead_witness or 'never seen running'}")
+    await abandon_the_killed_run(persistence, tenant, dead_project, dead_run, in_process)
 
     # --- the plan -----------------------------------------------------------------------------------
     handle = await runner.start(orchestrator.agent, plan_task(rng), orchestrator.config(
@@ -584,6 +610,8 @@ async def demonstrate(runner: Runner, orchestrator: Orchestrator, chosen, *, mod
             await asyncio.wait_for(dead_handle.result(), 60)
         except asyncio.TimeoutError:
             dead_handle.cancel()
+        except RunLeaseLost:  # M60: on a store, killed by losing its lease, then abandoned
+            pass
         await dead_runner.aclose()
     say(f"plan {result.run_id}: {result.status.value}")
 

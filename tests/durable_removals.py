@@ -36,8 +36,10 @@ REMOVALS: dict[str, tuple[int, list[tuple[str, str, str, str]]]] = {
     "the lease check on resume": (TAKEN, [
         ("agentsdk.api", "Runner.resume",
          '        if state["lease_live"]:\n            raise RunNotResumable("live lease")\n', ""),
-        ("agentsdk.postgres", "PostgresRunStore.claim",
-         '" AND lease_expires_at < now() AND EXISTS', '" AND EXISTS'),
+        # M60 (FR-204): the claim no longer requires a paused row; its statement is _claim's, shared
+        # with abandon (FR-205).
+        ("agentsdk.postgres", "_claim",
+         '" AND (lease_expires_at < now() OR (%s AND', '" AND (true OR (%s AND'),
     ]),
     "the claim": (PAUSES, [
         ("agentsdk.api", "Runner.resume",
@@ -134,11 +136,11 @@ REMOVALS: dict[str, tuple[int, list[tuple[str, str, str, str]]]] = {
         ("agentsdk.postgres", "PostgresRunStore.resume_state",
          "                (run_id, tenant_id, project_id)).fetchone()",
          "                (_fast_clock(), run_id, tenant_id, project_id)).fetchone()"),
-        ("agentsdk.postgres", "PostgresRunStore.claim",
-         '" AND lease_expires_at < now() AND EXISTS', '" AND lease_expires_at < %s AND EXISTS'),
-        ("agentsdk.postgres", "PostgresRunStore.claim",
-         "                    (owner, lease_seconds, run_id, tenant_id, project_id)).fetchone()",
-         "                    (owner, lease_seconds, run_id, tenant_id, project_id, _fast_clock())).fetchone()"),
+        ("agentsdk.postgres", "_claim",
+         '" AND (lease_expires_at < now() OR', '" AND (lease_expires_at < %s OR'),
+        ("agentsdk.postgres", "_claim",
+         "        (owner, lease_seconds, run_id, tenant_id, project_id, unleased)).fetchone()",
+         "        (owner, lease_seconds, run_id, tenant_id, project_id, _fast_clock(), unleased)).fetchone()"),
     ]),
     "aclose()'s detach": (PAUSES, [
         ("agentsdk.api", "Runner.aclose", "            control.detach()\n", "            pass\n"),

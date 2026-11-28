@@ -642,14 +642,16 @@ async def test_each_other_refusal_names_its_reason_before_any_write():
     await pending(child, child_handle.run_id)
     await kill(child, child_handle)
     await refused(other, child_handle.run_id, config(parent_run_id=handle.run_id), "child")
-    # No paused turn: a run that never paused, its owner gone.
+    # No paused turn: a run that never paused, its owner gone. M57 refused it `not paused`; from M60
+    # (FR-204) it is recovered, so it is listed recoverable with no refusal.
     gate = Gate("hold")
     held = runner_for("postgres", [gate.tool], Script([("hold", {}, "c0")]))
     held_handle = await held.start(AGENT, "go", config())
     await asyncio.to_thread(gate.entered.wait, 15)
     await kill(held, held_handle)
     gate.release.set()
-    await refused(other, held_handle.run_id, config(), "not paused")
+    [listed] = [r for r in await other.recoverable(TENANT, PROJECT) if r.run_id == held_handle.run_id]
+    assert listed.refusal is None and not listed.paused, listed
     # Ended: resumed, completed, then resumed again.
     resumed = await other.resume(handle.run_id, AGENT, config())
     await other.decide(TENANT, PROJECT, view.interruption.interruption_id, approve=True, principal=APPROVER)
@@ -1630,18 +1632,22 @@ async def test_a_started_command_in_a_lost_workspace_is_outcome_unknown():
         await each.aclose()
 
 
-async def test_the_claim_takes_no_run_without_a_paused_turn():
-    """Pre-review F3-1: a run that finished its turn between the read and the claim is not claimed."""
+async def test_the_claim_takes_a_lapsed_running_run_without_a_paused_turn_and_no_live_one():
+    """Pre-review F3-1 pinned that a run without a paused turn is not claimed; FR-204 (M60) removes that
+    requirement, so a lapsed running run is claimed whatever its turn record. A live lease is still
+    not taken."""
     gate = Gate("hold")
     held = runner_for("postgres", [gate.tool], Script([("hold", {}, "c0")]))
     handle = await held.start(AGENT, "go", config())
     await asyncio.to_thread(gate.entered.wait, 15)
+    runs = held._persistence.runs
+    live = await asyncio.to_thread(runs.claim, handle.run_id, TENANT, PROJECT, "someone:1:1:r:t", LEASE)
+    assert live is None and (await asyncio.to_thread(run_row, handle.run_id))[1] != "someone:1:1:r:t"
     await kill(held, handle)
     gate.release.set()
-    claimed = await asyncio.to_thread(held._persistence.runs.claim, handle.run_id, TENANT, PROJECT,
-                                      "someone:1:1:r:t", LEASE)
-    assert claimed is None
-    assert (await asyncio.to_thread(run_row, handle.run_id))[1] != "someone:1:1:r:t"
+    claimed = await asyncio.to_thread(runs.claim, handle.run_id, TENANT, PROJECT, "someone:1:1:r:t", LEASE)
+    assert claimed is not None
+    assert (await asyncio.to_thread(run_row, handle.run_id))[1] == "someone:1:1:r:t"
     await held.aclose()
 
 
@@ -2160,9 +2166,10 @@ async def test_aclose_still_retries_its_own_live_runs_workspace_whose_removal_fa
         pass
 
 
-async def test_reaping_takes_the_workspace_of_a_run_whose_live_lease_a_gone_process_holds(monkeypatch):
-    """FR-199, FR-151: a killed Runner's lease is unlapsed for up to lease_seconds, and spares
-    nothing: its holder's process is gone, so the next Runner reaps its workspace (example 36)."""
+async def test_reaping_spares_the_workspace_of_a_run_whose_live_lease_a_gone_process_holds(monkeypatch):
+    """FR-199, FR-151, amended by FR-205 (M60, P6-D28): a killed Runner's lease is unlapsed for up to
+    lease_seconds. M57 reaped its workspace; from M60 every running top-level leased run's workspace is
+    spared whatever its owner's state, and nothing is released while its lease is live."""
     import uuid
 
     from agentsdk import leases
@@ -2186,14 +2193,16 @@ async def test_reaping_takes_the_workspace_of_a_run_whose_live_lease_a_gone_proc
         await asyncio.to_thread(gate.entered.wait, 15)
         [(workspace_id, _)] = await asyncio.to_thread(workspaces_of, handle.run_id)
         store = PostgresWorkspaceStore(DSN)
-        assert handle.run_id not in await asyncio.to_thread(store.resumable_runs, [handle.run_id]), \
-            "a live lease a gone process holds spared its run"
+        spared = await asyncio.to_thread(store.resumable_runs, [handle.run_id])
+        assert spared == {handle.run_id} and not spared.released, \
+            "a live lease a gone process holds did not spare its run, or released it"
         monkeypatch.setattr(manager, "is_dead", lambda owner: True)
         third = Runner({"m": Script([("run_command", {"argv": ["say"]}, "s0")])},
                        persistence=Persistence.postgres(DSN, create_schema=False), workspace_provider=provider,
                        lease_seconds=LEASE)
         await asyncio.wait_for(third.run(coder(), "go", config()), 30)
-        assert workspace_id not in provider._spaces, "the killed Runner's workspace was spared"
+        assert workspace_id in provider._spaces, "the killed Runner's workspace was reaped"
+        assert workspace_id not in provider.released, "a live lease's workspace was released"
     finally:
         gate.release.set()
     try:

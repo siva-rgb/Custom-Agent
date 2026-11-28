@@ -103,6 +103,8 @@ EXPECTED_EXAMPLES = {
     "47_durable_pauses.py",
     # FR-201 (M58, NFR-55): Phase 6 increment 1's exit signal.
     "48_durable_contention.py",
+    # FR-206 (M60): crash recovery, listing and abandoning.
+    "49_crash_recovery.py",
 }
 
 

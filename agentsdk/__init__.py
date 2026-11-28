@@ -5,7 +5,7 @@ collaborators (AgentLoop, ToolExecutor, ...) are deliberately not re-exported:
 the public surface is AgentSpec / RunConfig / Runner / RunResult (NFR-5).
 """
 
-from .api import AgentSpec, RunConfig, Runner, RunResult, RunStatus
+from .api import AgentSpec, RecoverableRun, RunConfig, Runner, RunResult, RunStatus
 from .artifacts import ArtifactRef, ArtifactStore, InMemoryArtifactStore
 from .budget import BudgetAllocation, BudgetAmount, BudgetGovernor, BudgetLease, BudgetPolicy
 from .handle import RunHandle, RunState
@@ -100,6 +100,7 @@ __all__ = [
     "RunConfig",
     "Runner",
     "RunResult",
+    "RecoverableRun",
     # Opting into persistence is part of driving a run, so it belongs on the
     # public surface. Requiring `import agentsdk.persistence` for it made
     # NFR-5's "application code calls Runner.run() and nothing else" false in

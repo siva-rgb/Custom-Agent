@@ -1343,6 +1343,19 @@ class WorkspaceManager:
                 return True
         return False
 
+    async def remove_abandoned(self, tenant_id: str, project_id: str, workspace_id: str) -> bool:
+        """FR-205 (M60): an abandoned run's workspace, removed when this Runner's provider holds it and
+        recorded `run_ended`; False when it does not -- reaping removes it, the run having ended."""
+        found = [h for h in await asyncio.wait_for(self.provider.list_owned({"agentsdk.workspace": workspace_id}),
+                                                   _REMOVE_SECONDS)
+                 if h.labels.get("agentsdk.workspace") == workspace_id
+                 and (h.labels.get("agentsdk.tenant"), h.labels.get("agentsdk.project")) == (tenant_id, project_id)]
+        if not found:
+            return False
+        await asyncio.wait_for(self.provider.remove(found[0]), _REMOVE_SECONDS)
+        await self._record_removal(tenant_id, project_id, workspace_id, "run_ended", None)
+        return True
+
     async def aclose(self) -> None:
         """FR-151: kills every command and removes every workspace this Runner created, kept ones
         included, recorded `aclose`; none is created after. A creation under way is finished,
@@ -1422,12 +1435,20 @@ class WorkspaceManager:
         # nor its snapshots, as this Runner's store reads it. A store that cannot answer spares them
         # all this time: what is kept is reaped later, what is removed is gone (fail closed).
         runs = [h.labels.get("agentsdk.run") for h in handles if h.labels.get("agentsdk.run")]
+        # FR-205 (M60, P6-D28): every running top-level leased run's is spared, and a lapsed run's whose
+        # owner is provably dead has its containers, proxy and network released, its volume kept.
         finder = getattr(self.store(), "resumable_runs", None)
         try:
             spared_runs = set() if finder is None or not runs else await asyncio.to_thread(finder, runs)
         except Exception:  # noqa: BLE001
             spared_runs = set(runs)
+        released_runs = set(getattr(spared_runs, "released", ()))
         spared = {h.workspace_id for h in handles if h.labels.get("agentsdk.run") in spared_runs}
+        release = getattr(self.provider, "release", None)
+        for handle in handles:
+            if release is not None and handle.labels.get("agentsdk.run") in released_runs:
+                with contextlib.suppress(Exception):  # tried again at the next reaping
+                    await asyncio.wait_for(release(handle), _REMOVE_SECONDS)
         for handle in handles:
             # Each in isolation: one workspace that cannot be judged or removed is left for the
             # next Runner that reaps, and never stops the rest (M41 pre-review).

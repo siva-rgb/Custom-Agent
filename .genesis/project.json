@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-11-26T09:10:47.097Z"
+    "updated_at": "2026-11-28T02:10:35.744Z"
   },
   "policy": {
     "ponytail": "full",
@@ -25,7 +25,7 @@
   "lifecycle": {
     "phase": "build",
     "status": "active",
-    "active_task": "M60-crash-recovery",
+    "active_task": "M61-recovery-contention",
     "blocker": null,
     "next_action": "Run the task pre-flight."
   },
@@ -34,8 +34,8 @@
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-11-26T03:25:54.235Z",
-      "source_hash": "8f09441fa42eab1b876c0a9a417178b1dce2d26b18e039d9ace73a5a26ee9247",
+      "at": "2026-11-27T16:27:25.394Z",
+      "source_hash": "8ca2fd85e69276b5bb43949c725901e7f6286c0beeb267101404cd8e94b126d1",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -430,13 +430,13 @@
       ]
     },
     "plan_check": {
-      "at": "2026-11-26T03:26:11.474Z",
+      "at": "2026-11-27T16:27:25.835Z",
       "source_hash": "59d90f46eef2c7fd947db0eef6899623f0d801283d5b4ed6021556d80693c2bc"
     },
     "plan_approval": {
       "human": "siva-rgb (owner)",
-      "reason": "Owner re-approved the plan 2026-11-26 after the M59 round 1 spec amendment (N7, N8); no task changed",
-      "at": "2026-11-26T03:33:34.548Z",
+      "reason": "M60 review round 1 (A1, A8): owner approved the amendment, a stored terminal event finished from by resume and abandon, a loss recorded with no notice when a stored message ends the run",
+      "at": "2026-11-27T16:27:26.060Z",
       "source_hash": "59d90f46eef2c7fd947db0eef6899623f0d801283d5b4ed6021556d80693c2bc"
     }
   },
@@ -838,12 +838,12 @@
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "8f09441fa42eab1b876c0a9a417178b1dce2d26b18e039d9ace73a5a26ee9247",
+      "source_hash": "8ca2fd85e69276b5bb43949c725901e7f6286c0beeb267101404cd8e94b126d1",
       "approval": {
         "human": "siva-rgb (owner)",
-        "reason": "Owner approved 2026-11-26: FR-203 records mcp in each tools_sent entry, a pre-M59 manifest compared by names on both sides; NFR-60 lists idempotent and mcp, the key on both stores, an unstorable task failing before its row, parallel ToolCalled finish order, and two more listed test edits (M59 review N7, N8)",
-        "at": "2026-11-26T03:25:54.382Z",
-        "source_hash": "8f09441fa42eab1b876c0a9a417178b1dce2d26b18e039d9ace73a5a26ee9247"
+        "reason": "M60 review round 1 (A1, A8): owner approved the amendment, a stored terminal event finished from by resume and abandon, a loss recorded with no notice when a stored message ends the run",
+        "at": "2026-11-27T16:27:25.600Z",
+        "source_hash": "8ca2fd85e69276b5bb43949c725901e7f6286c0beeb267101404cd8e94b126d1"
       }
     }
   ],
@@ -4707,9 +4707,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb (owner)",
-            "reason": "Owner approved 2026-11-26: FR-203 records mcp in each tools_sent entry, a pre-M59 manifest compared by names on both sides; NFR-60 lists idempotent and mcp, the key on both stores, an unstorable task failing before its row, parallel ToolCalled finish order, and two more listed test edits (M59 review N7, N8)",
-            "source_hash": "b735cc91b08a322f1a5e33218bed7ea76a78e1508cf5bec92f75587983226215",
-            "observed_at": "2026-11-26T03:25:54.382Z"
+            "reason": "M60 review round 1 (A1, A8): owner approved the amendment, a stored terminal event finished from by resume and abandon, a loss recorded with no notice when a stored message ends the run",
+            "source_hash": "9f41aad3df8eac57da4ec965fe4d8b2d0b1ad9f4a45c35fd0e7b1837e0a2eed8",
+            "observed_at": "2026-11-27T16:27:25.600Z"
           }
         }
       ],
@@ -4719,7 +4719,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-11-26T03:25:54.382Z"
+      "updated_at": "2026-11-27T16:27:25.600Z"
     },
     {
       "id": "M1-primitives",
@@ -8977,7 +8977,7 @@
     {
       "id": "M60-crash-recovery",
       "outcome": "A top-level run killed while running is listed recoverable and resumed by another process from its last stored step, repeating no side effect but idempotent calls with their keys, or abandoned in one transaction, its workspace kept and its dead containers released (example 49)",
-      "state": "active",
+      "state": "done",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -8998,29 +8998,49 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_crash_recovery.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M60-crash-recovery-unit.json",
+            "source_hash": "01ec8b7c95b771e5c59fa2ecc25a23b318548a812e86ee7edb793668de0f3c58",
+            "hash": "7124ffea6091bea56d334f9e3d46d55622ebeba98373e8fe0f1d105aac5463b2",
+            "observed_at": "2026-11-27T17:15:09.765Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M60-crash-recovery-regression.json",
+            "source_hash": "01ec8b7c95b771e5c59fa2ecc25a23b318548a812e86ee7edb793668de0f3c58",
+            "hash": "08633921ab6fe20b0ad738e3bb136b2c40b39ffaf9f57516260b9c6974e8a2e6",
+            "observed_at": "2026-11-27T19:07:59.179Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M60-crash-recovery-docker.json",
+            "source_hash": "01ec8b7c95b771e5c59fa2ecc25a23b318548a812e86ee7edb793668de0f3c58",
+            "hash": "8ca63a0dec63fd06c9241487ecabe72df0e4b1b4704773adf82a6d878b333216",
+            "observed_at": "2026-11-27T21:16:06.864Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "Owner reviewed: reviewer APPROVE with nothing blocking; findings A1-A9 fixed (A1 per approved FR-204/FR-205/AC-118 amendment), A10 note, A11 not M60's; unit 30, regression 4314, docker 236 passed on the repaired code",
+            "source_hash": "01ec8b7c95b771e5c59fa2ecc25a23b318548a812e86ee7edb793668de0f3c58",
+            "observed_at": "2026-11-28T02:10:30.155Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -9029,12 +9049,12 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-25T10:07:27.369Z",
-      "updated_at": "2026-11-25T10:07:27.370Z"
+      "updated_at": "2026-11-28T02:10:35.744Z"
     },
     {
       "id": "M61-recovery-contention",
       "outcome": "General agents of two tenancies in several processes, killed at random while running, paused and recovering, are each recovered exactly once or abandoned once with nothing repeated or crossed, Phase 6 increment 2 exit signal",
-      "state": "queued",
+      "state": "active",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -11374,6 +11394,33 @@
       "task": "M59-turn-record",
       "human": "siva-rgb (owner)",
       "reason": "Round 1 (Fable 5.2) APPROVE with nothing blocking; all nine findings repaired in M59 with failing-first tests and 9/9 mutants killed; spec amended per owner (N7, N8); unit, regression and docker gates pass on the repaired hash; stopping rule DECISION-c697f36c",
+      "revision": null
+    },
+    {
+      "id": "bc3a5f2b-438a-4a70-91b3-e083e88f2931",
+      "at": "2026-11-26T12:28:36.152Z",
+      "action": "requeue",
+      "task": "M60-crash-recovery",
+      "human": "siva-rgb (owner)",
+      "reason": "Mid-phase SPEC amendment to NFR-60 (owner, 2026-11-26): the last-migration assertion also for 0033; requeued first so spec and plan re-approval leave one task active",
+      "revision": null
+    },
+    {
+      "id": "70614feb-717b-42dd-ae70-455fcedd38bf",
+      "at": "2026-11-27T16:26:54.325Z",
+      "action": "requeue",
+      "task": "M60-crash-recovery",
+      "human": "siva-rgb (owner)",
+      "reason": "M60 review round 1 (A1): owner approved a spec amendment, a stored terminal event finished from by resume and abandon; requeued before the SPEC edit",
+      "revision": null
+    },
+    {
+      "id": "119fd45a-e384-49a7-8a76-780adaa6ed8a",
+      "at": "2026-11-28T02:10:30.155Z",
+      "action": "approve",
+      "task": "M60-crash-recovery",
+      "human": "siva-rgb (owner)",
+      "reason": "Owner reviewed: reviewer APPROVE with nothing blocking; findings A1-A9 fixed (A1 per approved FR-204/FR-205/AC-118 amendment), A10 note, A11 not M60's; unit 30, regression 4314, docker 236 passed on the repaired code",
       "revision": null
     }
   ],

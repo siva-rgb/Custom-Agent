@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
-REMOVAL_REASONS = ("run_ended", "released", "aclose", "reaped")
+REMOVAL_REASONS = ("run_ended", "released", "aclose", "reaped", "lost")  # lost: FR-204 (M60)
 
 
 @dataclass(frozen=True)

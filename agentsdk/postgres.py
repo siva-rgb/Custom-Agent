@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from psycopg_pool import ConnectionPool
 
@@ -548,6 +548,19 @@ class PostgresSessionStore:
             sink.emit(event_type, payload)
         return sequence_no
 
+    def append_lost(self, run_id: str, messages: Sequence[Message], workspace_id: str) -> None:
+        """FR-204 (M60): a recovered run's lost workspace, recorded once -- its `workspaces` row removed
+        with reason `lost` -- with `messages` (the turn's TOOL message, if any, then the notice to the
+        model), in one transaction. A second recovery finds the workspace removed and writes neither."""
+        scope = self._bound(run_id)
+        with _checkout(self._dsn) as conn:
+            with conn.transaction():
+                _serialise_writers(conn, run_id, _LOCK_MESSAGES)
+                for message in messages:
+                    _insert_message(conn, scope, run_id, message)
+                conn.execute("UPDATE workspaces SET removed_at = now(), removed_reason = 'lost'"
+                             " WHERE workspace_id = %s AND run_id = %s AND removed_at IS NULL", (workspace_id, run_id))
+
     def history(self, run_id: str) -> list[Message]:
         """Tenant-scoped on READ as well as write.
 
@@ -612,6 +625,117 @@ def _serialise_writers(conn: Any, run_id: str, space: int) -> None:
     it still holds if a future writer forgets to take the lock.
     """
     conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s), %s)", (run_id, space))
+
+
+# FR-204, FR-205 (M60): a run's last stored step, for a run aliased `r` -- its last message, its last
+# ModelCalled that is not a compaction's, its assistant messages and whether it has a turn record.
+_LAST_STEP_COLUMNS = ("EXISTS (SELECT 1 FROM paused_turns t WHERE t.run_id = r.run_id), lm.role,"
+                      " lm.tool_calls IS NOT NULL, mc.turn, mc.stop_reason, ac.n")
+_LAST_STEP_JOINS = (
+    " LEFT JOIN LATERAL (SELECT role, tool_calls FROM messages WHERE run_id = r.run_id"
+    " ORDER BY sequence_no DESC LIMIT 1) lm ON true"
+    " LEFT JOIN LATERAL (SELECT (payload->>'turn')::int AS turn, payload->>'stop_reason' AS stop_reason"
+    " FROM run_events WHERE run_id = r.run_id AND event_type = 'ModelCalled'"
+    " AND payload->>'purpose' IS DISTINCT FROM 'compaction' ORDER BY sequence_no DESC LIMIT 1) mc ON true"
+    " LEFT JOIN LATERAL (SELECT count(*) AS n FROM messages WHERE run_id = r.run_id AND role = 'assistant') ac"
+    " ON true")
+_UNFINISHED_STOPS = ("max_tokens", "content_filter")  # FR-26
+
+
+def _last_step(columns: Any) -> dict[str, Any]:
+    """FR-204 (M60): the columns of _LAST_STEP_COLUMNS read. A last assistant message with no
+    ModelCalled of its own -- more assistant messages than turns, possible only with a sink that is not
+    the SDK's (FR-202) -- counts its turn from the assistant messages, its stop reason finished if it
+    carries tool calls and `end_turn` (a stop) otherwise, declared."""
+    has_row, role, has_calls, turn, stop, assistants = columns
+    turn, assistants = turn or 0, assistants or 0
+    if role == "assistant" and assistants > turn:
+        stop = "tool_calls" if has_calls else "end_turn"
+    calls = role == "assistant" and bool(has_calls)
+    return {"has_row": bool(has_row), "role": role, "has_calls": calls, "turn": max(turn, assistants),
+            "stop_reason": stop if role == "assistant" else None,
+            # written before M59: a turn whose calls would run, with no record of them
+            "no_record": calls and not has_row and stop not in _UNFINISHED_STOPS}
+
+
+def _claim(conn: Any, run_id: str, tenant_id: str, project_id: str, owner: str, lease_seconds: float, *,
+           unleased: bool) -> tuple[str | None, list[str]] | None:
+    """FR-197's claim, inside the caller's transaction: the run, its lease lapsed (or null, when
+    `unleased`: abandon's, FR-205), and its descendants still running, for `owner`."""
+    # The row locked first, so the owner read is the one this claim replaces.
+    before = conn.execute("SELECT owner FROM runs WHERE run_id = %s AND tenant_id = %s"
+                          " AND project_id = %s FOR UPDATE", (run_id, tenant_id, project_id)).fetchone()
+    taken = conn.execute(
+        "UPDATE runs SET owner = %s, lease_expires_at = now() + make_interval(secs => %s::float8)"
+        " WHERE run_id = %s AND tenant_id = %s AND project_id = %s AND status = 'running'"
+        " AND (lease_expires_at < now() OR (%s AND lease_expires_at IS NULL)) RETURNING run_id",
+        (owner, lease_seconds, run_id, tenant_id, project_id, unleased)).fetchone()
+    if taken is None or before is None:
+        return None
+    orphans = conn.execute(
+        "WITH RECURSIVE tree AS (SELECT run_id FROM runs WHERE parent_run_id = %s"
+        " UNION SELECT r.run_id FROM runs r JOIN tree t ON r.parent_run_id = t.run_id)"
+        " UPDATE runs SET owner = %s, lease_expires_at = now() + make_interval(secs => %s::float8)"
+        " WHERE run_id IN (SELECT run_id FROM tree) AND status = 'running' RETURNING run_id",
+        (run_id, owner, lease_seconds)).fetchall()
+    return before[0], [str(r[0]) for r in orphans]
+
+
+# FR-198: a run's pending interruptions decided `cancel` (a tool approval `reject`), source `cancel`.
+_DECIDE_CANCEL = (
+    "INSERT INTO interruption_decisions (decision_id, interruption_id, tenant_id, project_id, decision,"
+    " source, decided_at) SELECT gen_random_uuid(), i.interruption_id, i.tenant_id, i.project_id,"
+    " CASE WHEN i.kind = 'tool_approval' THEN 'reject' ELSE 'cancel' END, 'cancel', clock_timestamp()"
+    " FROM interruptions i WHERE i.run_id = %s AND {only} NOT EXISTS (SELECT 1 FROM interruption_decisions d"
+    " WHERE d.interruption_id = i.interruption_id) RETURNING (SELECT tool_call_id FROM interruptions j"
+    " WHERE j.interruption_id = interruption_decisions.interruption_id)")
+
+
+def _end_orphans(conn: Any, orphans: list[str], owner: str) -> None:
+    """FR-197: each orphan a claim took ends `cancelled`, its pending interruptions decided `cancel`."""
+    for orphan in orphans:
+        _owned(conn, orphan, owner)
+        conn.execute(_DECIDE_CANCEL.format(only=""), (orphan,))
+        conn.execute("UPDATE runs SET status = 'cancelled', completed_at = now(), lease_expires_at = NULL"
+                     " WHERE run_id = %s AND owner = %s AND status = 'running'", (orphan, owner))
+
+
+_TERMINAL_EVENTS = ("RunCompleted", "RunFailed", "RunCancelled")
+
+
+def _stored_end(conn: Any, run_id: str) -> dict[str, Any] | None:
+    """FR-204 (M60 review A1): the run's terminal event, when it is the run's last event -- written by a
+    process that stopped before its terminal row -- else None."""
+    row = conn.execute("SELECT event_type, payload FROM run_events WHERE run_id = %s"
+                       " ORDER BY sequence_no DESC LIMIT 1", (run_id,)).fetchone()
+    return dict(row[1]) if row is not None and row[0] in _TERMINAL_EVENTS else None
+
+
+def _finish_stored(conn: Any, run_id: str, owner: str, counts: list[Any], orphans: list[str]) -> Any:
+    """FR-204 (M60 review A1): in the claim's transaction, the terminal row written from a stored
+    terminal event -- its status, these usage counts, cost_usd NULL -- the turn record deleted and the
+    orphans ended, with no event written (FR-50). Returns (status, reason, output), or None with no
+    stored terminal event."""
+    ended = _stored_end(conn, run_id)
+    if ended is None:
+        return None
+    status = ended.get("status")
+    conn.execute("UPDATE runs SET status = %s, completed_at = now(), "
+                 + ", ".join(f"{name} = %s" for name in PostgresRunStore._USAGE_COLUMNS)
+                 + ", cost_usd = NULL, lease_expires_at = NULL WHERE run_id = %s AND owner = %s",
+                 (status, *counts, run_id, owner))
+    conn.execute("DELETE FROM paused_turns WHERE run_id = %s", (run_id,))
+    _end_orphans(conn, orphans, owner)
+    last = conn.execute("SELECT role, content FROM messages WHERE run_id = %s ORDER BY sequence_no DESC LIMIT 1",
+                        (run_id,)).fetchone()
+    output = last[1] if last is not None and last[0] == "assistant" and status != "cancelled" else None
+    return status, ended.get("reason"), output
+
+
+class _Spared(set):
+    """FR-205 (M60): the runs reaping spares, with `released`, those of them to release."""
+
+    released: set[str] = frozenset()  # type: ignore[assignment]
 
 
 def _owned(conn: Any, run_id: str, owner: str | None) -> None:
@@ -1092,44 +1216,68 @@ class PostgresRunStore:
                 f"SELECT r.status, r.parent_run_id, r.owner, COALESCE(r.lease_expires_at > now(), false),"
                 f" r.max_turns, r.principal_context,"
                 f" EXISTS (SELECT 1 FROM plan_versions p WHERE p.run_id = r.run_id),"
-                f" EXISTS (SELECT 1 FROM paused_turns t WHERE t.run_id = r.run_id AND t.paused), {fields}"
-                f" FROM runs r LEFT JOIN execution_manifests m ON m.run_id = r.run_id"
+                f" EXISTS (SELECT 1 FROM paused_turns t WHERE t.run_id = r.run_id AND t.paused),"
+                f" r.lease_expires_at IS NULL, {_LAST_STEP_COLUMNS}, {fields}"
+                f" FROM runs r LEFT JOIN execution_manifests m ON m.run_id = r.run_id{_LAST_STEP_JOINS}"
                 f" WHERE r.run_id = %s AND r.tenant_id = %s AND r.project_id = %s",
                 (run_id, tenant_id, project_id)).fetchone()
+            ended = None if row is None else _stored_end(conn, run_id)
         if row is None:
             return None
-        status, parent, owner, live, max_turns, principal, plan, paused = row[:8]
+        status, parent, owner, live, max_turns, principal, plan, paused, unleased = row[:9]
+        last = _last_step(row[9:15])
         return {"status": status, "parent_run_id": parent, "owner": owner, "lease_live": live,
                 "max_turns": max_turns, "principal_context": principal, "plan": plan, "paused": paused,
-                "manifest": dict(zip(self.RESUME_COMPARED, row[8:]))}
+                "no_lease": unleased, "last": last, "ended": ended,
+                "manifest": dict(zip(self.RESUME_COMPARED, row[15:]))}
+
+    def recoverable(self, tenant_id: str, project_id: str, limit: int) -> list[dict[str, Any]]:
+        """FR-205 (M60): the tenancy's top-level `running` runs whose lease lapsed by the database's
+        clock or is null, newest lapse first, null leases last, ties by run_id -- each with the reason
+        a resume would refuse it before comparing a spec, from this one query. Writes nothing."""
+        with _checkout(self._dsn) as conn:
+            rows = conn.execute(
+                f"SELECT r.run_id::text, r.owner, r.lease_expires_at,"
+                f" EXISTS (SELECT 1 FROM paused_turns t WHERE t.run_id = r.run_id AND t.paused),"
+                f" EXISTS (SELECT 1 FROM plan_versions p WHERE p.run_id = r.run_id),"
+                f" m.budget_reservations, {_LAST_STEP_COLUMNS}"
+                f" FROM runs r LEFT JOIN execution_manifests m ON m.run_id = r.run_id{_LAST_STEP_JOINS}"
+                f" WHERE r.tenant_id = %s AND r.project_id = %s AND r.parent_run_id IS NULL"
+                f" AND r.status = 'running' AND (r.lease_expires_at IS NULL OR r.lease_expires_at < now())"
+                f" ORDER BY r.lease_expires_at DESC NULLS LAST, r.run_id LIMIT %s",
+                (tenant_id, project_id, limit)).fetchall()
+        found = []
+        for run_id, owner, lapsed_at, paused, plan, reservations, *step in rows:
+            from .budget import SINGLE_RUN
+
+            refusal = ("plan" if plan else "budget_lease" if set(reservations or {}) - {SINGLE_RUN}
+                       else "no lease" if lapsed_at is None else "no turn record" if _last_step(step)["no_record"]
+                       else None)
+            found.append({"run_id": run_id, "owner": owner, "lapsed_at": lapsed_at, "paused": paused,
+                          "refusal": refusal})
+        return found
 
     def claim(self, run_id: str, tenant_id: str, project_id: str, owner: str,
               lease_seconds: float) -> tuple[str | None, list[str]] | None:
-        """FR-197 (M57): takes a running run whose lease has lapsed, and its descendants still
-        running (P6-D18), for `owner`, in one transaction. Returns (the previous owner, the orphans'
-        run ids), or None when the run was not there to take -- of two claims at once, exactly one
-        gets it."""
+        """FR-197 (M57), FR-204 (M60): takes a running run whose lease has lapsed, and its descendants
+        still running (P6-D18), for `owner`, in one transaction. Returns (the previous owner, the
+        orphans' run ids), or None when the run was not there to take -- of two claims at once,
+        exactly one gets it. From M60 it needs no paused_turns row."""
         with _checkout(self._dsn) as conn:
             with conn.transaction():
-                # The row locked first, so the owner read is the one this claim replaces.
-                before = conn.execute("SELECT owner FROM runs WHERE run_id = %s AND tenant_id = %s"
-                                      " AND project_id = %s FOR UPDATE", (run_id, tenant_id, project_id)).fetchone()
-                taken = conn.execute(
-                    "UPDATE runs SET owner = %s, lease_expires_at = now() + make_interval(secs => %s::float8)"
-                    " WHERE run_id = %s AND tenant_id = %s AND project_id = %s AND status = 'running'"
-                    " AND lease_expires_at < now() AND EXISTS (SELECT 1 FROM paused_turns p"
-                    " WHERE p.run_id = runs.run_id AND p.paused) RETURNING run_id",
-                    (owner, lease_seconds, run_id, tenant_id, project_id)).fetchone()
-                if taken is None or before is None:
-                    return None
-                taken = before
-                orphans = conn.execute(
-                    "WITH RECURSIVE tree AS (SELECT run_id FROM runs WHERE parent_run_id = %s"
-                    " UNION SELECT r.run_id FROM runs r JOIN tree t ON r.parent_run_id = t.run_id)"
-                    " UPDATE runs SET owner = %s, lease_expires_at = now() + make_interval(secs => %s::float8)"
-                    " WHERE run_id IN (SELECT run_id FROM tree) AND status = 'running' RETURNING run_id",
-                    (run_id, owner, lease_seconds)).fetchall()
-        return taken[0], [str(r[0]) for r in orphans]
+                return _claim(conn, run_id, tenant_id, project_id, owner, lease_seconds, unleased=False)
+
+    def finish_stored(self, run_id: str, tenant_id: str, project_id: str, owner: str, lease_seconds: float,
+                      usage: Any) -> Any:
+        """FR-204 (M60 review A1): a run whose terminal event was stored and whose terminal row was not,
+        claimed and finished from that event in one transaction, writing no event. Returns
+        (status, reason, output), or None when the run was not there to take or has no such event."""
+        counts = [self._bigint_or_null(getattr(usage, name, None)) for name in self._USAGE_COLUMNS]
+        with _checkout(self._dsn) as conn, conn.transaction():
+            claimed = _claim(conn, run_id, tenant_id, project_id, owner, lease_seconds, unleased=False)
+            if claimed is None:
+                return None
+            return _finish_stored(conn, run_id, owner, counts, claimed[1])
 
     def settle_resumed(self, run_id: str, orphans: list[str], owner: str) -> list[str]:
         """FR-197, FR-198 (M57): what a resume settles first, as `owner`, in one transaction. The run's
@@ -1137,13 +1285,7 @@ class PostgresRunStore:
         each orphan the claim took ends `cancelled`, its pending interruptions decided `cancel`.
         Returns the tool_call_ids of the run's cancelled input requests. An orphan's stream gets no
         terminal event: its row and decisions are its record (declared)."""
-        decide = (
-            "INSERT INTO interruption_decisions (decision_id, interruption_id, tenant_id, project_id, decision,"
-            " source, decided_at) SELECT gen_random_uuid(), i.interruption_id, i.tenant_id, i.project_id,"
-            " CASE WHEN i.kind = 'tool_approval' THEN 'reject' ELSE 'cancel' END, 'cancel', clock_timestamp()"
-            " FROM interruptions i WHERE i.run_id = %s AND {only} NOT EXISTS (SELECT 1 FROM interruption_decisions d"
-            " WHERE d.interruption_id = i.interruption_id) RETURNING (SELECT tool_call_id FROM interruptions j"
-            " WHERE j.interruption_id = interruption_decisions.interruption_id)")
+        decide = _DECIDE_CANCEL
         with _checkout(self._dsn) as conn, conn.transaction():
             _owned(conn, run_id, owner)
             conn.execute(decide.format(only="i.kind <> 'tool_approval' AND"), (run_id,))
@@ -1158,6 +1300,79 @@ class PostgresRunStore:
                 conn.execute("UPDATE runs SET status = 'cancelled', completed_at = now(), lease_expires_at = NULL"
                              " WHERE run_id = %s AND owner = %s AND status = 'running'", (orphan, owner))
         return asked
+
+    def abandon(self, run_id: str, tenant_id: str, project_id: str, owner: str, lease_seconds: float,
+                reason: str, usage: Any, settle: Any) -> tuple[tuple[str | None, list[str]], list[RunEvent], Any] | None:
+        """FR-205 (M60): a lapsed or unleased running run ended `cancelled` in one transaction that begins
+        with FR-197's claim, written as `owner`: its pending interruptions decided `cancel`, every call
+        of its turn without a result given one -- `settle(calls, finished, started)` returns each as
+        (ToolResult, ToolCalled payload) -- in one TOOL message, `RunCancelled` with `reason`, the
+        terminal row with `cost_usd` NULL, and its running descendants cancelled. Returns what the
+        claim returns and the events written, or None when the run was not there to take (nothing
+        written)."""
+        scope = RunScope(run_id=run_id, tenant_id=tenant_id, project_id=project_id, owner=owner)
+        sink = PostgresEventStore(self._dsn, tenant_id, project_id, run_id, owner=owner)
+        written = []
+        with _checkout(self._dsn) as conn, conn.transaction():
+            claimed = _claim(conn, run_id, tenant_id, project_id, owner, lease_seconds, unleased=True)
+            if claimed is None:
+                return None
+            counts = [self._bigint_or_null(getattr(usage, name, None)) for name in self._USAGE_COLUMNS]
+            stored = _finish_stored(conn, run_id, owner, counts, claimed[1])
+            if stored is not None:
+                # FR-205 (M60 review A1): its terminal event stored, it is finished from that, nothing written.
+                return claimed, [], stored
+            conn.execute(_DECIDE_CANCEL.format(only=""), (run_id,))
+            turn = conn.execute("SELECT sequence_no, finished, started FROM paused_turns WHERE run_id = %s",
+                                (run_id,)).fetchone()
+            last = conn.execute("SELECT sequence_no, role, tool_calls FROM messages WHERE run_id = %s"
+                                " ORDER BY sequence_no DESC LIMIT 1", (run_id,)).fetchone()
+            calls, finished, started, number = [], {}, set(), None
+            if turn is not None:
+                found = conn.execute("SELECT tool_calls FROM messages WHERE run_id = %s AND sequence_no = %s",
+                                     (run_id, turn[0])).fetchone()
+                calls, number = list((found or [None])[0] or []), turn[0]
+                finished = {int(i): ToolResult(tool_call_id=r["tool_call_id"], content=r["content"],
+                                               provenance=_provenance_from_json(r["provenance"]),
+                                               is_error=r.get("is_error", False)) for i, r in turn[1].items()}
+                started = {int(i) for i in turn[2]}
+            elif last is not None and last[1] == "assistant" and last[2] and _last_step(conn.execute(
+                    f"SELECT {_LAST_STEP_COLUMNS} FROM runs r{_LAST_STEP_JOINS} WHERE r.run_id = %s",
+                    (run_id,)).fetchone())["no_record"]:
+                # No turn record (before M59): every call may have run. An unfinished stop reason's calls
+                # never ran, and get no results, as the live path gives them none (pre-review F4).
+                calls, number = list(last[2]), last[0]
+                started = set(range(len(calls)))
+            if calls:
+                settled = settle([ToolCall(id=c["id"], name=c["name"], arguments=c.get("arguments") or {})
+                                  for c in calls], finished, started, number)
+                _serialise_writers(conn, run_id, _LOCK_MESSAGES)
+                _insert_message(conn, scope, run_id, Message(role=Role.TOOL,
+                                                             tool_results=tuple(r for r, _ in settled)))
+                for result, payload in settled:
+                    if payload is not None:
+                        written.append(sink.write(conn, EventType.TOOL_CALLED, payload,
+                                                  tool_call_id=result.tool_call_id))
+            turns = conn.execute("SELECT COALESCE(max((payload->>'turn')::int), 0) FROM run_events WHERE run_id = %s"
+                                 " AND event_type = 'ModelCalled' AND payload->>'purpose' IS DISTINCT FROM"
+                                 " 'compaction'", (run_id,)).fetchone()[0]
+            written.append(sink.write(conn, EventType.RUN_CANCELLED, {"status": "cancelled", "turns": turns, "reason": reason,
+                                                        "started_at": None, "duration_ms": 0.0}))
+            counts = [self._bigint_or_null(getattr(usage, name, None)) for name in self._USAGE_COLUMNS]
+            conn.execute("UPDATE runs SET status = 'cancelled', completed_at = now(), "
+                         + ", ".join(f"{name} = %s" for name in self._USAGE_COLUMNS)
+                         + ", cost_usd = NULL, lease_expires_at = NULL WHERE run_id = %s AND owner = %s",
+                         (*counts, run_id, owner))
+            conn.execute("DELETE FROM paused_turns WHERE run_id = %s", (run_id,))
+            _end_orphans(conn, claimed[1], owner)
+        return claimed, written, None
+
+    def recovered_before(self, run_id: str) -> bool:
+        """FR-204 (M60, pre-review F1): whether an earlier recovery made the run's cost unknown -- a
+        RunResumed with `recovered` true -- since it stays unknown from then on (P6-D26)."""
+        with _checkout(self._dsn) as conn:
+            return conn.execute("SELECT EXISTS (SELECT 1 FROM run_events WHERE run_id = %s AND event_type ="
+                                " 'RunResumed' AND payload->>'recovered' = 'true')", (run_id,)).fetchone()[0]
 
     def announced_decisions(self, run_id: str) -> set[str]:
         """FR-197 (pre-review F4-1): the interruptions whose ApprovalDecided is on the run's stream."""
@@ -2697,9 +2912,12 @@ class PostgresWorkspaceStore:
                              row[9], row[10], row[11], row[12], row[13], row[14], row[15], row[16])
 
     def resumable_runs(self, run_ids: list[str]) -> set[str]:
-        """FR-199 (M57): of these runs, those whose workspace no reaping may take: `running`, and paused
-        (a paused_turns row) or driven (a live lease whose holder's process is not provably dead: a
-        killed Runner's unlapsed lease spares nothing, as FR-151 reaps its workspace)."""
+        """FR-199 (M57), FR-205 (M60, P6-D28): of these runs, those whose workspace no reaping may take --
+        every `running` top-level run with a lease, whatever its owner's state, until it ends. The set's
+        `released` names those of them whose lease lapsed by the database's clock and whose run row's
+        current owner names a process provably dead: their command containers, proxy and network are
+        removed, their volume and snapshots kept. Both are read in this one query, never from a
+        workspace's label, which keeps its creator's name after a reattach."""
         from .workspace.owner import is_dead
 
         wanted = []
@@ -2712,12 +2930,13 @@ class PostgresWorkspaceStore:
             return set()
         with _checkout(self._dsn) as conn:
             rows = conn.execute(
-                "SELECT r.run_id::text, EXISTS (SELECT 1 FROM paused_turns p WHERE p.run_id = r.run_id AND p.paused), r.owner"
-                " FROM runs r WHERE r.run_id = ANY(%s::uuid[]) AND r.status = 'running'"
-                " AND (EXISTS (SELECT 1 FROM paused_turns p WHERE p.run_id = r.run_id AND p.paused)"
-                " OR r.lease_expires_at > now())", (wanted,)).fetchall()
-        return {run_id for run_id, paused, owner in rows
-                if paused or not is_dead(str(owner or "").rsplit(":", 2)[0])}
+                "SELECT run_id::text, lease_expires_at < now(), owner FROM runs WHERE run_id = ANY(%s::uuid[])"
+                " AND status = 'running' AND parent_run_id IS NULL AND lease_expires_at IS NOT NULL",
+                (wanted,)).fetchall()
+        spared = _Spared(run_id for run_id, _, _ in rows)
+        spared.released = {run_id for run_id, lapsed, owner in rows
+                           if lapsed and is_dead(str(owner or "").rsplit(":", 2)[0])}
+        return spared
 
     def record_workspace(self, record: Any) -> None:
         with _checkout(self._dsn) as conn, conn.transaction():

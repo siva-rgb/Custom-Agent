@@ -21,7 +21,6 @@ import pytest
 
 from agentsdk import AgentSpec, Persistence, RunConfig, RunStatus, Runner
 from agentsdk.config import normalise_database_url
-from agentsdk.errors import RunNotResumable
 from agentsdk.hooks import HookAction, HookOutcome, RuntimeHook
 from agentsdk.model import ModelResponse, StopReason, Usage
 from agentsdk.postgres import PostgresRunStore, PostgresWorkspaceStore
@@ -321,7 +320,9 @@ async def test_aclose_does_not_detach_a_run_whose_turn_record_is_not_paused():
     assert result.status is RunStatus.COMPLETED and gate.ran == 1, (result.status, result.error)
 
 
-async def test_a_running_turns_unpaused_row_is_not_resumable_and_does_not_spare_its_workspace():
+async def test_a_running_turns_unpaused_row_is_recovered_and_spares_its_workspace():
+    """M59 pinned `not paused` here; M60 (FR-204, P6-D28) recovers the run and spares its workspace
+    whatever its owner's state, its started call OutcomeUnknown and its cost unknown."""
     gate = Gate()
     first = runner_for([gate.tool], Script([("hold", "h")]))
     handle = await first.start(agent("hold"), "go", CONFIG)
@@ -330,13 +331,16 @@ async def test_a_running_turns_unpaused_row_is_not_resumable_and_does_not_spare_
         with psycopg.connect(DSN, autocommit=True) as conn:  # its lease lapsed, as a killed owner's
             conn.execute("UPDATE runs SET lease_expires_at = now() - interval '1 second', owner = 'gone:1:1'"
                          " WHERE run_id = %s", (handle.run_id,))
+        spared = await asyncio.to_thread(PostgresWorkspaceStore(DSN).resumable_runs, [handle.run_id])
+        assert spared == {handle.run_id}, spared
         second = runner_for([gate.tool], Script([("hold", "h")]))
         async with second:
-            with pytest.raises(RunNotResumable) as refused:
-                await second.resume(handle.run_id, agent("hold"), CONFIG)
-        assert refused.value.reason == "not paused", refused.value.reason
-        spared = await asyncio.to_thread(PostgresWorkspaceStore(DSN).resumable_runs, [handle.run_id])
-        assert spared == set(), spared
+            resumed = await second.resume(handle.run_id, agent("hold"), CONFIG)
+            result = await resumed.result()
+        assert result.status is RunStatus.COMPLETED and result.output == "done", (result.status, result.error)
+        assert result.cost_usd is None and gate.ran == 1, (result.cost_usd, gate.ran)
+        assert rows("SELECT count(*) FROM run_events WHERE run_id = %s AND event_type = 'ToolOutcomeUnknown'",
+                    handle.run_id) == [(1,)]
     finally:
         gate.release.set()
         await first.aclose()

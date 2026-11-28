@@ -244,8 +244,9 @@ class ClaimLeaseLost(AgentSDKError):
 
 class RunNotResumable(AgentSDKError):
     """FR-197 (M57): Runner.resume refused, before any row is written. `reason` names why:
-    `in-memory store`, `unknown`, `ended`, `child`, `plan`, `budget_lease`, `not paused`,
-    `live lease`, `claimed`, or `mismatch: <field>`. The message names no run, so a refusal
+    `in-memory store`, `unknown`, `ended`, `child`, `plan`, `budget_lease`, `no lease`,
+    `no turn record` (M60, which removed `not paused`), `live lease`, `claimed`, or
+    `mismatch: <field>`. Runner.abandon (FR-205) refuses with the same reasons. The message names no run, so a refusal
     never names another tenancy's run (NFR-58)."""
 
     def __init__(self, reason: str) -> None:

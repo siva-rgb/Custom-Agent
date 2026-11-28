@@ -720,6 +720,21 @@ class DockerProvider:
                     await self._cli("network", "rm", network_name(handle.workspace_id))
                 raise
 
+    async def release(self, handle: WorkspaceHandle) -> None:
+        """FR-205 (M60, P6-D28): a spared workspace whose run's owner is provably dead has its command
+        containers, egress proxy and network removed, as reattach's cleanup removes them; its volume
+        and snapshots are kept for the run's recovery."""
+        space = self._spaces.pop(handle.workspace_id, None)
+        if space is not None:
+            for command in list(space.running.values()):
+                command.kill.set()
+            await through(self._stop_egress(space))
+        code, out, _ = await self._cli("ps", "-aq", "--filter", f"label=agentsdk.workspace={handle.workspace_id}")
+        if code == 0:
+            await through(self._rm(*out.decode().split()))
+        with contextlib.suppress(Exception):
+            await self._cli("network", "rm", network_name(handle.workspace_id))
+
     @contextlib.asynccontextmanager
     async def _helper(self, handle: WorkspaceHandle, volume: str | None = None) -> AsyncIterator[str]:
         """A container over the volume -- the workspace's, or `volume` -- that is created and never
