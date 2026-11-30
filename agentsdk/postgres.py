@@ -738,6 +738,20 @@ class _Spared(set):
     released: set[str] = frozenset()  # type: ignore[assignment]
 
 
+class _ReleaseHold:
+    """FR-204 (M61 amendment): a run's row held locked while its workspace is released; `close` ends the
+    transaction and returns the connection, on a worker thread, whatever the release did."""
+
+    def __init__(self, checkout: Any, transaction: Any) -> None:
+        self._checkout, self._transaction = checkout, transaction
+
+    def close(self) -> None:
+        try:
+            self._transaction.__exit__(None, None, None)
+        finally:
+            self._checkout.__exit__(None, None, None)
+
+
 def _owned(conn: Any, run_id: str, owner: str | None) -> None:
     """FR-191 (M55): an owned write lands only while `owner` still owns the run. Reads the run's
     row FOR SHARE inside the caller's transaction, so a claim that replaces the owner waits for
@@ -2937,6 +2951,38 @@ class PostgresWorkspaceStore:
         spared.released = {run_id for run_id, lapsed, owner in rows
                            if lapsed and is_dead(str(owner or "").rsplit(":", 2)[0])}
         return spared
+
+    def release_hold(self, run_id: str) -> _ReleaseHold | None:
+        """FR-204 (M61 amendment, P6-D28): the run's row locked, in a transaction left open, while both
+        release conditions are read again -- still `running`, top-level and leased, its lease lapsed by
+        the database's clock and its current `owner` provably dead. Returns the hold, which the caller
+        closes once the release is done, so a claim (which locks the row first) waits for it; or None
+        when the run is no longer to be released -- claimed since, ended, or its lock not had within a
+        few seconds -- and nothing is held."""
+        from .workspace.owner import is_dead
+
+        try:
+            wanted = str(uuid.UUID(str(run_id)))
+        except ValueError:
+            return None
+        checkout = _checkout(self._dsn)
+        conn = checkout.__enter__()
+        transaction = conn.transaction()
+        transaction.__enter__()
+        try:
+            conn.execute("SET LOCAL lock_timeout = '5s'")
+            row = conn.execute(
+                "SELECT lease_expires_at < now(), owner FROM runs WHERE run_id = %s AND status = 'running'"
+                " AND parent_run_id IS NULL AND lease_expires_at IS NOT NULL FOR UPDATE", (wanted,)).fetchone()
+            if row is not None and row[0] and is_dead(str(row[1] or "").rsplit(":", 2)[0]):
+                return _ReleaseHold(checkout, transaction)
+        except Exception:  # noqa: BLE001 - its lock not had in time, or the store failing: not released now
+            transaction.__exit__(*sys.exc_info())
+            checkout.__exit__(None, None, None)
+            return None
+        transaction.__exit__(None, None, None)
+        checkout.__exit__(None, None, None)
+        return None
 
     def record_workspace(self, record: Any) -> None:
         with _checkout(self._dsn) as conn, conn.transaction():

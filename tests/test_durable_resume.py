@@ -739,6 +739,39 @@ async def test_runner_run_raises_run_detached_for_a_run_aclose_detached():
         await asyncio.wait_for(running, 15)
 
 
+async def test_aclose_inside_a_committed_pause_write_still_detaches_the_run(monkeypatch):
+    """FR-193, DECISION-7b17c266 (M61): a pause's write commits before the run marks itself paused. An
+    aclose() landing between the two waits for the write to return, then detaches the run: its pause,
+    listed as pending meanwhile, is never treated as a run that is not paused."""
+    import threading
+
+    from agentsdk.errors import RunDetached
+    from agentsdk.postgres import PostgresInterruptionStore
+
+    committed, release, hits = threading.Event(), threading.Event(), []
+    real = PostgresInterruptionStore.append_pause
+
+    def held(self, *args, **kwargs):
+        stored = real(self, *args, **kwargs)  # committed: its rows are read by anyone from here
+        hits.append(1)
+        committed.set()
+        assert release.wait(30)
+        return stored
+
+    monkeypatch.setattr(PostgresInterruptionStore, "append_pause", held)
+    runner = runner_for("postgres", [plain("ask", ApprovalPolicy.REQUIRE_APPROVAL)], Script([("ask", {}, "c0")]))
+    handle = await runner.start(AGENT, "go", config())
+    assert await asyncio.to_thread(committed.wait, 15), "the pause was never written"
+    assert hits == [1] and paused(handle.run_id) is not None and interruption_count(handle.run_id) == 1
+    assert not any(live[1].paused for live in list(runner._live.values())), "the run marked itself paused early"
+    closing = asyncio.ensure_future(runner.aclose())
+    await asyncio.sleep(0.5)  # aclose() is under way while the write has not returned
+    release.set()
+    await asyncio.wait_for(closing, 60)
+    with pytest.raises(RunDetached):
+        await asyncio.wait_for(handle.result(), 15)
+
+
 async def test_a_detached_runs_workspace_and_snapshot_are_kept_while_the_rest_are_removed():
     """FR-193, AC-115: the paused run's workspace, files and snapshot outlive aclose(), unrecorded as
     removed; another run's workspace on the same Runner is removed as FR-151 states."""

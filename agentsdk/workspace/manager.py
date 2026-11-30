@@ -1445,10 +1445,22 @@ class WorkspaceManager:
         released_runs = set(getattr(spared_runs, "released", ()))
         spared = {h.workspace_id for h in handles if h.labels.get("agentsdk.run") in spared_runs}
         release = getattr(self.provider, "release", None)
+        # FR-204 (M61 amendment): each release made holding its run's row locked, both conditions read
+        # again, so a run claimed since the query above is not released and a claim waits for the release.
+        holder = getattr(self.store(), "release_hold", None)
         for handle in handles:
-            if release is not None and handle.labels.get("agentsdk.run") in released_runs:
-                with contextlib.suppress(Exception):  # tried again at the next reaping
+            run = handle.labels.get("agentsdk.run")
+            if release is None or run not in released_runs:
+                continue
+            with contextlib.suppress(Exception):  # tried again at the next reaping
+                hold = None if holder is None else await _held(holder, run)
+                if holder is not None and hold is None:
+                    continue  # claimed since, or ended: nothing of it released
+                try:
                     await asyncio.wait_for(release(handle), _REMOVE_SECONDS)
+                finally:
+                    if hold is not None:  # ended on its thread even if this reaping is cancelled meanwhile
+                        await asyncio.shield(asyncio.to_thread(hold.close))
         for handle in handles:
             # Each in isolation: one workspace that cannot be judged or removed is left for the
             # next Runner that reaps, and never stops the rest (M41 pre-review).
@@ -1473,6 +1485,20 @@ class WorkspaceManager:
             except Exception:  # noqa: BLE001
                 continue
         self._reaped = True
+
+
+async def _held(holder: Callable[[str], Any], run: str) -> Any:
+    """FR-204 (M61 amendment): a run's release hold, taken on a worker thread. A reaping cancelled while
+    it is taken still has it closed once taken, so no locked row or pooled connection is left behind."""
+    taking = asyncio.ensure_future(asyncio.to_thread(holder, run))
+    try:
+        return await asyncio.shield(taking)
+    except asyncio.CancelledError:
+        def close(done: asyncio.Future[Any]) -> None:
+            if not done.cancelled() and done.exception() is None and done.result() is not None:
+                threading.Thread(target=done.result().close, daemon=True).start()
+        taking.add_done_callback(close)
+        raise
 
 
 def _when(at: Any) -> Any:

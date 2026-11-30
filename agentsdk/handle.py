@@ -74,6 +74,9 @@ class RunControl:
         # FR-193 (M57): the run's turn has its paused_turns row (set by the loop), and whether
         # aclose() detached it: from then on nothing is written, and the run ends RunDetached.
         self.paused = False
+        # DECISION-7b17c266 (M61): its pause's write is under way, which may commit before `paused` is
+        # set: aclose() waits for it to return before judging the run paused or not.
+        self.pausing = False
         self.detached = False
         self.run_id: str | None = None
 

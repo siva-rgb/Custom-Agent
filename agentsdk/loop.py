@@ -1122,6 +1122,8 @@ class AgentLoop:
             if self._paused_turns is not None and self._pause_seq is not None:
                 # FR-196 (M57): the pause's interruptions and its paused turn in one transaction. If it
                 # fails, every call awaiting approval fails and nothing of the pause is kept (NFR-30).
+                # DECISION-7b17c266: under way until `paused` is set, so aclose() never judges in between.
+                self._control.pausing = True
                 try:
                     stored = await control.store(
                         store.append_pause, [(item, covered.get(item.interruption_id)) for item in staged.values()],
@@ -1130,13 +1132,18 @@ class AgentLoop:
                          for index, call in prepared.items() if index not in outcomes},
                         **self._owned())
                 except Exception as exc:  # noqa: BLE001 - not recorded, so none waits or runs
+                    self._control.pausing = False
                     control.checkpoint()  # FR-191: a run taken over stops rather than fail the calls
                     # FR-202 (M59): every call the pause would have recorded fails, those awaiting approval
                     # and the rest of their batches alike, so none runs unrecorded.
                     for index in sorted(i for i in prepared if i not in outcomes):
                         outcomes[index] = await self._keyed_call(index, self._executor.check_failed, prepared[index], describe_exception(exc))
+                except BaseException:  # a cancel: not judged paused, and aclose() no longer waits for it
+                    self._control.pausing = False
+                    raise
                 else:
                     self._paused = self._recorded = True
+                    self._control.pausing = False
                     paused = dict(zip(staged, stored))
                     # M58: each recorded one is what a cancel decides, before any further await -- a
                     # cancel landing in an ApprovalRequested emit below left the turn's pause undecided.

@@ -627,6 +627,97 @@ async def test_reaping_spares_a_recoverable_runs_workspace_and_releases_a_dead_o
     await first.aclose()
 
 
+async def test_a_run_claimed_after_reaping_chose_to_release_it_keeps_its_command(monkeypatch):
+    """FR-204 (M61 amendment, P6-D28): a reaping reads a dead owner's lapsed run as one to release; before it
+    releases, another Runner claims the run, reattaches its workspace and starts a command. The release,
+    made holding the run's row and reading both conditions again, finds the run claimed: nothing of it is
+    released, and the command ends as it would have."""
+    from agentsdk.workspace import FakeProvider
+    from agentsdk.workspace import owner as workspace_owner
+
+    host, pid, start = workspace_owner.this_owner().rsplit(":", 2)
+    started, finish = threading.Event(), threading.Event()
+
+    async def waiting(cmd):
+        started.set()
+        while not finish.is_set():
+            await asyncio.sleep(0.05)
+        return 0
+
+    provider = FakeProvider(commands={"put": _put, "wait": waiting})
+    gate = Gate()
+    turns = ([("run_command", "w", {"argv": ["put"]})], [("hold", "h")], [("run_command", "c", {"argv": ["wait"]})])
+    first = runner_for([gate.tool], Script(*turns), workspace_provider=provider)
+    handle = await first.start(agent("hold", workspace=True), "go", config())
+    assert await asyncio.to_thread(gate.entered.wait, 30)
+    [(workspace_id,)] = rows("SELECT workspace_id::text FROM workspaces WHERE run_id = %s", handle.run_id)
+    first._live[handle.run_id][1].lose("killed-by-test")
+    with pytest.raises(RunLeaseLost):
+        await asyncio.wait_for(handle.result(), 15)
+    first._workspaces.spaces.clear()  # the killed process's Runner forgot its spaces
+    lapse(handle.run_id, owner=f"{host}:{pid}:{int(start) + 1}:runner:token")  # its owner provably dead
+    # The reaping's query, then held there until the claim has been made and the command started.
+    decided, go, calls = threading.Event(), threading.Event(), []
+    real = PostgresWorkspaceStore.resumable_runs
+
+    def held(self, run_ids):
+        found = real(self, run_ids)
+        calls.append(sorted(found.released))
+        if len(calls) == 1:
+            decided.set()
+            assert go.wait(60)
+        return found
+
+    monkeypatch.setattr(PostgresWorkspaceStore, "resumable_runs", held)
+    reaper = runner_for([], Script([("run_command", "s", {"argv": ["put"]})]), workspace_provider=provider)
+    note = asyncio.ensure_future(reaper.run(agent(workspace=True), "go", config()))  # its first workspace reaps
+    assert await asyncio.to_thread(decided.wait, 30)
+    assert calls[0] == [handle.run_id], f"the witness: the reaping did not choose the run ({calls})"
+    resumer = runner_for([gate.tool], Script(*turns), workspace_provider=provider)
+    resumed = await resumer.resume(handle.run_id, agent("hold", workspace=True), config())
+    assert await asyncio.to_thread(started.wait, 30), "the recovered run's command never started"
+    go.set()
+    done = await asyncio.wait_for(note, 60)
+    assert done.status is RunStatus.COMPLETED, done.error
+    finish.set()
+    result = await asyncio.wait_for(resumed.result(), 60)
+    assert result.status is RunStatus.COMPLETED, result.error
+    assert workspace_id not in provider.released, "a run claimed since the reaping's query was released"
+    [command] = [r for (results,) in rows("SELECT tool_results FROM messages WHERE run_id = %s AND role = 'tool'",
+                                          handle.run_id) for r in results if r["tool_call_id"] == "c"]
+    assert command["is_error"] is False, command
+    for closing in (first, reaper, resumer):
+        await closing.aclose()
+
+
+async def test_a_claim_made_while_a_release_hold_is_open_waits_for_it_to_close():
+    """FR-204 (M61 amendment; review F1): a claim made while a release holds the run's row waits until
+    the hold ends, so no claim commits under a release; once it ends, the claim takes the run."""
+    from agentsdk.workspace import owner as workspace_owner
+
+    host, pid, start = workspace_owner.this_owner().rsplit(":", 2)
+    gate = Gate()
+    first = runner_for([gate.tool], Script([("hold", "h")]))
+    handle = await first.start(agent("hold"), "go", config())
+    assert await asyncio.to_thread(gate.entered.wait, 30)
+    first._live[handle.run_id][1].lose("killed-by-test")
+    with pytest.raises(RunLeaseLost):
+        await asyncio.wait_for(handle.result(), 15)
+    lapse(handle.run_id, owner=f"{host}:{pid}:{int(start) + 1}:runner:token")  # its owner provably dead
+    hold = await asyncio.to_thread(PostgresWorkspaceStore(DSN).release_hold, handle.run_id)
+    assert hold is not None, "the witness: the run was not one to release"
+    try:
+        claim = asyncio.ensure_future(asyncio.to_thread(PostgresRunStore(DSN).claim, handle.run_id, TENANT, PROJECT,
+                                                        "m61-claimer:runner:token", 30.0))
+        await asyncio.sleep(1.5)
+        assert not claim.done(), "a claim committed while the release held the run's row"
+    finally:
+        await asyncio.to_thread(hold.close)
+    taken = await asyncio.wait_for(claim, 15)
+    assert taken is not None, "once the hold ended, the claim did not take the run"
+    await first.aclose()
+
+
 async def test_a_lost_workspace_is_recorded_once_with_its_notice():
     from agentsdk.workspace import FakeProvider
 

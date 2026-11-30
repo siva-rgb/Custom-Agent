@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-11-28T02:10:35.744Z"
+    "updated_at": "2026-11-30T03:29:39.937Z"
   },
   "policy": {
     "ponytail": "full",
@@ -23,19 +23,19 @@
     }
   },
   "lifecycle": {
-    "phase": "build",
-    "status": "active",
-    "active_task": "M61-recovery-contention",
+    "phase": "verify",
+    "status": "ready",
+    "active_task": null,
     "blocker": null,
-    "next_action": "Run the task pre-flight."
+    "next_action": "Review completed work and choose the next bounded outcome."
   },
   "commands": {},
   "workflow": {
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-11-27T16:27:25.394Z",
-      "source_hash": "8ca2fd85e69276b5bb43949c725901e7f6286c0beeb267101404cd8e94b126d1",
+      "at": "2026-11-28T10:53:02.402Z",
+      "source_hash": "5a76c7cc5051f6390e7bea3b91d95ff1c3212c682096ed44b2e4df4408149acb",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -430,13 +430,13 @@
       ]
     },
     "plan_check": {
-      "at": "2026-11-27T16:27:25.835Z",
+      "at": "2026-11-28T10:53:02.860Z",
       "source_hash": "59d90f46eef2c7fd947db0eef6899623f0d801283d5b4ed6021556d80693c2bc"
     },
     "plan_approval": {
       "human": "siva-rgb (owner)",
-      "reason": "M60 review round 1 (A1, A8): owner approved the amendment, a stored terminal event finished from by resume and abandon, a loss recorded with no notice when a stored message ends the run",
-      "at": "2026-11-27T16:27:26.060Z",
+      "reason": "Plan unchanged; re-approved after the FR-204 amendment",
+      "at": "2026-11-28T10:53:03.064Z",
       "source_hash": "59d90f46eef2c7fd947db0eef6899623f0d801283d5b4ed6021556d80693c2bc"
     }
   },
@@ -838,12 +838,12 @@
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "8ca2fd85e69276b5bb43949c725901e7f6286c0beeb267101404cd8e94b126d1",
+      "source_hash": "5a76c7cc5051f6390e7bea3b91d95ff1c3212c682096ed44b2e4df4408149acb",
       "approval": {
         "human": "siva-rgb (owner)",
-        "reason": "M60 review round 1 (A1, A8): owner approved the amendment, a stored terminal event finished from by resume and abandon, a loss recorded with no notice when a stored message ends the run",
-        "at": "2026-11-27T16:27:25.600Z",
-        "source_hash": "8ca2fd85e69276b5bb43949c725901e7f6286c0beeb267101404cd8e94b126d1"
+        "reason": "Owner approved the FR-204 Workspaces kept amendment: each release under the run row's lock, conditions read again, replacing the declared claim/release window (M61 Docker proof found it)",
+        "at": "2026-11-28T10:53:02.607Z",
+        "source_hash": "5a76c7cc5051f6390e7bea3b91d95ff1c3212c682096ed44b2e4df4408149acb"
       }
     }
   ],
@@ -3203,6 +3203,30 @@
       "status": "accepted",
       "source": "owner (siva-rgb), chat 2026-11-25",
       "recorded_at": "2026-11-25T08:33:31.436Z"
+    },
+    {
+      "id": "DECISION-2f856b08",
+      "title": "AC-119: two parts no kill in example 50 can show are declared, shown by M60 tests",
+      "text": "Owner, 2026-11-28, on M61's pre-review (findings 2 and 5): of AC-119's removals, two parts cannot fail any check of example 50 because no contention reaches their state. (1) Item 19's single transaction of abandon needs a process killed inside an abandon's commit; (2) item 22's release of a run's containers only under a lapsed lease and a provably dead current owner, judged by the run row, needs a running run whose lease lapsed while its owner lives (a recovered run's lease is live). Both are declared in example 50's docstring and tests/recovery_removals.py DECLARED, each naming the M60 test that shows it (test_abandon_killed_before_its_commit_leaves_the_run_as_it_was; test_reaping_spares_a_recoverable_runs_workspace_and_releases_a_dead_owners_containers), and a gate test asserts those tests exist. The rest of items 19 and 22 fails in example 50 (orphan cancellation on FakeProvider, abandoned workspace removal and the reaping exemption on Docker). No SPEC change.",
+      "status": "accepted",
+      "source": "M61 pre-review",
+      "recorded_at": "2026-11-28T06:10:58.699Z"
+    },
+    {
+      "id": "DECISION-7b17c266",
+      "title": "M61: aclose() waits for a pause write under way before judging which runs are paused",
+      "text": "The M61 Docker gate found a window in FR-193: a pause's interruptions and paused_turns row commit on a worker thread, and control.paused is set only when that store call returns to the event loop. An aclose() in that gap saw the run as not paused and removed the workspace of a durably paused run. Owner's choice (2026-11-29): fix the SDK and the test. aclose() first waits, within its detach bound, for any pause write already under way to return, then judges which runs are paused. A deterministic test holds the pause write and calls aclose() inside it, and the race test waits for view.waiting.",
+      "status": "accepted",
+      "source": "M61 docker gate evidence 2026-11-29; owner answer 'Fix SDK and test (Recommended)'",
+      "recorded_at": "2026-11-29T12:26:49.341Z"
+    },
+    {
+      "id": "DECISION-c4e9b249",
+      "title": "M61 independent review round 1: approved; F1 repaired, N1 and N2 dispositioned",
+      "text": "Reviewer (Sonnet 5.5, fresh session) approved M61 on gate hash 6799ed20 with one non-blocking finding and two nits. F1 (medium): release_hold's FOR UPDATE was untested; the author confirmed that dropping it left both race tests green, and added test_a_claim_made_while_a_release_hold_is_open_waits_for_it_to_close (tests/test_crash_recovery.py), which fails with the lock dropped and passes with it. N1 (aclose reads pausing then paused with no await between; a run on another loop could begin a pause in between): not a defect, since a pause begun there cannot be told apart from one begun just after aclose judged, which FR-193 treats as a running run; on the run's own loop there is no gap. N2: an empty ex50 temp folder from the 2026-11-28 gate killed by a closed session; removed, with the reviewer's own scratch folder. Per DECISION-c697f36c this approving round with nothing blocking is the last; the F1 test changes the source hash, so the three gates run again and the owner re-approves independent-review after them.",
+      "status": "accepted",
+      "source": "M61 review round 1 report, 2026-11-30; author's mutant runs",
+      "recorded_at": "2026-11-29T20:37:47.124Z"
     }
   ],
   "knowledge": [
@@ -4707,9 +4731,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb (owner)",
-            "reason": "M60 review round 1 (A1, A8): owner approved the amendment, a stored terminal event finished from by resume and abandon, a loss recorded with no notice when a stored message ends the run",
-            "source_hash": "9f41aad3df8eac57da4ec965fe4d8b2d0b1ad9f4a45c35fd0e7b1837e0a2eed8",
-            "observed_at": "2026-11-27T16:27:25.600Z"
+            "reason": "Owner approved the FR-204 Workspaces kept amendment: each release under the run row's lock, conditions read again, replacing the declared claim/release window (M61 Docker proof found it)",
+            "source_hash": "728c7ba1678e66746e91df5231e07a3654f5fae31430abf17c32f98a190696ab",
+            "observed_at": "2026-11-28T10:53:02.607Z"
           }
         }
       ],
@@ -4719,7 +4743,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-11-27T16:27:25.600Z"
+      "updated_at": "2026-11-28T10:53:02.607Z"
     },
     {
       "id": "M1-primitives",
@@ -9054,7 +9078,7 @@
     {
       "id": "M61-recovery-contention",
       "outcome": "General agents of two tenancies in several processes, killed at random while running, paused and recovering, are each recovered exactly once or abandoned once with nothing repeated or crossed, Phase 6 increment 2 exit signal",
-      "state": "active",
+      "state": "done",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9073,29 +9097,49 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_recovery_contention.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M61-recovery-contention-unit.json",
+            "source_hash": "1103b670c87f36f31c31cb00286e5da794ac155410c00aaf968fb593fb58dae6",
+            "hash": "0b95007994193bfead00441760265ef8f300868639bad5a501214092e7782745",
+            "observed_at": "2026-11-29T21:34:26.160Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M61-recovery-contention-regression.json",
+            "source_hash": "1103b670c87f36f31c31cb00286e5da794ac155410c00aaf968fb593fb58dae6",
+            "hash": "8443aa7a3205f1f314778fbe0b7540b2e5541e2e48cb8adedbdaa7cb7a7a07fe",
+            "observed_at": "2026-11-30T00:31:08.611Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M61-recovery-contention-docker.json",
+            "source_hash": "1103b670c87f36f31c31cb00286e5da794ac155410c00aaf968fb593fb58dae6",
+            "hash": "a518f52621f0cc7905552fef6e6be1534fa3950fe4d4d47acf3e0ea72415c1c1",
+            "observed_at": "2026-11-30T03:13:36.394Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "Independent review round 1 (Sonnet 5.5) approved; F1 repaired with a test that fails without the row lock, N1 and N2 dispositioned (DECISION-c4e9b249); all three gates passed on the final source hash 1103b670",
+            "source_hash": "1103b670c87f36f31c31cb00286e5da794ac155410c00aaf968fb593fb58dae6",
+            "observed_at": "2026-11-30T03:29:20.000Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -9104,7 +9148,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-25T10:07:27.582Z",
-      "updated_at": "2026-11-25T10:07:27.583Z"
+      "updated_at": "2026-11-30T03:29:39.936Z"
     }
   ],
   "learning_proposals": [],
@@ -11421,6 +11465,24 @@
       "task": "M60-crash-recovery",
       "human": "siva-rgb (owner)",
       "reason": "Owner reviewed: reviewer APPROVE with nothing blocking; findings A1-A9 fixed (A1 per approved FR-204/FR-205/AC-118 amendment), A10 note, A11 not M60's; unit 30, regression 4314, docker 236 passed on the repaired code",
+      "revision": null
+    },
+    {
+      "id": "da9468a1-9e24-4af5-92bc-f9ea216fa964",
+      "at": "2026-11-28T10:52:58.340Z",
+      "action": "requeue",
+      "task": "M61-recovery-contention",
+      "human": "siva-rgb (owner)",
+      "reason": "Owner approved an FR-204 amendment (P6-D28 release under the run's row lock) mid-task; requeued before spec re-approval",
+      "revision": null
+    },
+    {
+      "id": "bbd15597-a436-42e4-ac4a-575f6d9a46eb",
+      "at": "2026-11-30T03:29:20.000Z",
+      "action": "approve",
+      "task": "M61-recovery-contention",
+      "human": "siva-rgb (owner)",
+      "reason": "Independent review round 1 (Sonnet 5.5) approved; F1 repaired with a test that fails without the row lock, N1 and N2 dispositioned (DECISION-c4e9b249); all three gates passed on the final source hash 1103b670",
       "revision": null
     }
   ],

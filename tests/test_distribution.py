@@ -105,6 +105,8 @@ EXPECTED_EXAMPLES = {
     "48_durable_contention.py",
     # FR-206 (M60): crash recovery, listing and abandoning.
     "49_crash_recovery.py",
+    # FR-207 (M61): Phase 6 increment 2's exit signal.
+    "50_recovery_contention.py",
 }
 
 

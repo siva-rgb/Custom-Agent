@@ -1075,6 +1075,11 @@ class Runner:
         lives; a run still under way keeps its lease until it ends. FR-193 (M57): a leased run whose
         turn has its paused_turns row is detached first, writing nothing, its workspace and snapshots
         kept; its result raises RunDetached, and it is resumable once its lease lapses."""
+        # DECISION-7b17c266 (M61): a pause whose write is under way may have committed already, so it is
+        # waited for, within the detach bound, before any run is judged paused or not.
+        deadline = time.monotonic() + _DETACH_SECONDS
+        while any(control.pausing for _, control, _ in list(self._live.values())) and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)  # ponytail: polled, as a run may be on another loop
         detached = [(run_id, control) for run_id, (_, control, _) in list(self._live.items())
                     if control.paused and control.owner is not None and not control.terminal]
         for run_id, control in detached:
