@@ -302,8 +302,10 @@ async def test_one_renewer_thread_per_runner_and_none_after_aclose_or_collection
     (thread,) = set(renewers()) - before
     gone = weakref.ref(other)
     del other
-    gc.collect()
-    assert gone() is None, "the renewer kept its Runner alive (NFR-39)"
+    # Polled, not asserted once: under the full suite's load the run's last executor call can
+    # still hold the Runner for a moment (M62 regression). A renewer holding it fails at LEASE.
+    await wait_until(lambda: gc.collect() >= 0 and gone() is None, timeout=LEASE,
+                     what="the Runner collected: the renewer kept its Runner alive (NFR-39)")
     await wait_until(lambda: not thread.is_alive(), timeout=LEASE, what="the renewer stopping on collection")
 
 

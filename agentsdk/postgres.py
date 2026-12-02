@@ -1686,6 +1686,63 @@ class PostgresTrace:
         }
 
 
+def run_record(dsn: str, run_id: str, tenant_id: str, project_id: str) -> dict[str, Any] | None:
+    """FR-208 (M62): everything stored of one run, read in one REPEATABLE READ, READ ONLY
+    transaction so a run still being written is one snapshot. None for a run unknown in this
+    tenancy, naming nothing of another (NFR-67). Writes nothing."""
+    try:
+        wanted = str(uuid.UUID(str(run_id)))
+    except ValueError:
+        return None
+    usage = ", ".join(f"r.{c}" for c in PostgresRunStore._USAGE_COLUMNS)
+    with _checkout(dsn) as conn:
+        with conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            row = conn.execute(
+                f"SELECT r.status, r.owner, r.lease_expires_at, r.parent_run_id::text, {usage}, r.cost_usd"
+                " FROM runs r WHERE r.run_id = %s AND r.tenant_id = %s AND r.project_id = %s",
+                (wanted, tenant_id, project_id)).fetchone()
+            if row is None:
+                return None
+            tenancy = (wanted, tenant_id, project_id)
+
+            def rows(sql: str) -> list[Any]:
+                return conn.execute(sql, tenancy).fetchall()
+
+            scoped = "WHERE run_id = %s AND tenant_id = %s AND project_id = %s"
+            manifest = conn.execute(f"SELECT to_jsonb(m) FROM execution_manifests m {scoped}", tenancy).fetchone()
+            messages = rows(f"SELECT sequence_no, role, content, tool_calls, tool_results FROM messages {scoped}"
+                            " ORDER BY sequence_no")
+            events = rows(f"SELECT sequence_no, event_type, payload, tool_call_id FROM run_events {scoped}"
+                          " ORDER BY sequence_no")
+            interruptions = rows(
+                "SELECT to_jsonb(i), to_jsonb(d) FROM interruptions i LEFT JOIN interruption_decisions d"
+                " ON d.interruption_id = i.interruption_id WHERE i.run_id = %s AND i.tenant_id = %s"
+                " AND i.project_id = %s ORDER BY i.created_at, i.interruption_id")
+            commands = rows(f"SELECT to_jsonb(c) FROM workspace_commands c {scoped} ORDER BY c.started_at")
+            paused = conn.execute(f"SELECT to_jsonb(t) FROM paused_turns t {scoped}", tenancy).fetchone()
+            children = rows("SELECT run_id::text FROM runs WHERE parent_run_id = %s AND tenant_id = %s"
+                            " AND project_id = %s ORDER BY started_at, run_id")
+            plans = rows(f"SELECT to_jsonb(p) FROM plan_versions p {scoped} ORDER BY version")
+            nodes = rows(f"SELECT to_jsonb(n) FROM plan_node_states n {scoped} ORDER BY version, node_id")
+    status, owner, lease, parent, *spent = row
+    return {
+        "run_id": wanted, "tenant_id": tenant_id, "project_id": project_id,
+        "status": status, "owner": owner, "lease_expires_at": lease, "parent_run_id": parent,
+        "usage": dict(zip(PostgresRunStore._USAGE_COLUMNS, spent[:-1])), "cost_usd": spent[-1],
+        "manifest": None if manifest is None else manifest[0],
+        "messages": [{"sequence_no": m[0], "role": m[1], "content": m[2], "tool_calls": m[3] or [],
+                      "tool_results": m[4] or []} for m in messages],
+        "events": [{"sequence_no": e[0], "event_type": e[1], "payload": e[2] or {}, "tool_call_id": e[3]}
+                   for e in events],
+        "interruptions": [{"interruption": i, "decision": d} for i, d in interruptions],
+        "commands": [c[0] for c in commands],
+        "paused_turn": None if paused is None else paused[0],
+        "children": [c[0] for c in children],
+        "plans": [p[0] for p in plans], "nodes": [n[0] for n in nodes],
+    }
+
+
 # --- artifacts (FR-54, FR-55) --------------------------------------------------------
 
 

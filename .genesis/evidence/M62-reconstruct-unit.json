@@ -1,0 +1,22 @@
+{
+  "task": "M62-reconstruct",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_reconstruct.py -q -p no:cacheprovider",
+  "started_at": "2026-12-01T18:29:40.776Z",
+  "observed_at": "2026-12-01T18:33:03.503Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "..............................................                           [100%]\r\n46 passed in 201.38s (0:03:21)\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "ac52886d92ad99eaee1da6a47f338707b542cfff",
+    "dirty": true
+  },
+  "source_hash": "41dd713984fe9f0ee5812109e6e2627b36834298521fba111f9e14b6d0ff41e7",
+  "environment": {
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "6a6258ce10311cf017844fcbdcde2963eafdf5294729de9a7026a5870b7d42b1"
+}

@@ -254,6 +254,24 @@ class RunNotResumable(AgentSDKError):
         super().__init__(f"the run cannot be resumed: {reason}")
 
 
+class RunNotFound(AgentSDKError):
+    """FR-208 (M62): no run of that id in the caller's tenancy. The message names no run, so it
+    never names another tenancy's run (NFR-67)."""
+
+    def __init__(self) -> None:
+        super().__init__("no such run in this tenancy")
+
+
+class RunNotReplayable(AgentSDKError):
+    """FR-208, FR-212 (M62): a rebuild or re-run refused before anything runs. `reason` names why:
+    `in-memory store` (M62); from M64 `child`, `plan`, `budget_lease`, `not ended`, `mcp` and
+    `not recorded`. The message names no run (NFR-67)."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"the run cannot be replayed: {reason}")
+
+
 class RunDetached(AgentSDKError):
     """FR-193 (M57): the Runner driving a paused run was closed with aclose(), so the run was
     detached, writing nothing; it stays `running` and is resumable once its lease lapses."""

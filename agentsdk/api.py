@@ -20,7 +20,7 @@ import time
 from datetime import datetime
 from decimal import Decimal
 from functools import partial
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 import uuid
 from dataclasses import dataclass, field, replace
@@ -71,6 +71,9 @@ from .timings import elapsed_ms, now_ns, wall_clock
 from .tools import Tool, ToolRegistry
 from .version import __version__
 from .workspace import WorkspaceProvider, WorkspaceSpec
+
+if TYPE_CHECKING:
+    from .replay import RunRecord
 
 __all__ = ["AgentSpec", "RunConfig", "RunHandle", "RunResult", "RunState", "RunStatus", "Runner"]
 
@@ -1331,6 +1334,21 @@ class Runner:
             raise RunNotResumable("in-memory store")
         found = await asyncio.to_thread(self._persistence.runs.recoverable, tenant_id, project_id, limit)
         return [RecoverableRun(**row) for row in found]
+
+    async def reconstruct(self, run_id: str, tenant_id: str, project_id: str) -> RunRecord:
+        """FR-208 (M62): the run rebuilt turn by turn from what Postgres holds, read in one
+        read-only snapshot, as a `RunRecord`; its `check()` compares it with the stored state
+        (FR-209). Writes nothing. Confined to the caller's tenancy (NFR-67)."""
+        from .errors import RunNotFound, RunNotReplayable
+        from .postgres import run_record
+        from .replay import build
+
+        if not self._leased():
+            raise RunNotReplayable("in-memory store")
+        raw = await asyncio.to_thread(run_record, self._persistence.runs._dsn, run_id, tenant_id, project_id)
+        if raw is None:
+            raise RunNotFound()
+        return build(raw)
 
     async def abandon(self, run_id: str, tenant_id: str, project_id: str, reason: str | None = None) -> RunResult:
         """FR-205 (M60, P6-D27): a listed run ended `cancelled`, whatever its refusal, without its spec,

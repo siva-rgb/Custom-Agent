@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-11-30T03:29:39.937Z"
+    "updated_at": "2026-12-02T02:18:18.140Z"
   },
   "policy": {
     "ponytail": "full",
@@ -23,19 +23,19 @@
     }
   },
   "lifecycle": {
-    "phase": "verify",
-    "status": "ready",
-    "active_task": null,
+    "phase": "build",
+    "status": "active",
+    "active_task": "M63-answer-recording",
     "blocker": null,
-    "next_action": "Review completed work and choose the next bounded outcome."
+    "next_action": "Run the task pre-flight."
   },
   "commands": {},
   "workflow": {
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-11-28T10:53:02.402Z",
-      "source_hash": "5a76c7cc5051f6390e7bea3b91d95ff1c3212c682096ed44b2e4df4408149acb",
+      "at": "2026-12-02T02:18:17.478Z",
+      "source_hash": "155635bc7a97a6fe088be3d81140b22388065672013f750d0b4d662a8bf9a7f7",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -61,6 +61,11 @@
         "AC-118",
         "AC-119",
         "AC-12",
+        "AC-120",
+        "AC-121",
+        "AC-122",
+        "AC-123",
+        "AC-124",
         "AC-13",
         "AC-14",
         "AC-15",
@@ -277,7 +282,15 @@
         "FR-205",
         "FR-206",
         "FR-207",
+        "FR-208",
+        "FR-209",
         "FR-21",
+        "FR-210",
+        "FR-211",
+        "FR-212",
+        "FR-213",
+        "FR-214",
+        "FR-215",
         "FR-22",
         "FR-23",
         "FR-24",
@@ -424,20 +437,24 @@
         "NFR-62",
         "NFR-63",
         "NFR-64",
+        "NFR-65",
+        "NFR-66",
+        "NFR-67",
+        "NFR-68",
         "NFR-7",
         "NFR-8",
         "NFR-9"
       ]
     },
     "plan_check": {
-      "at": "2026-11-28T10:53:02.860Z",
-      "source_hash": "59d90f46eef2c7fd947db0eef6899623f0d801283d5b4ed6021556d80693c2bc"
+      "at": "2026-12-02T02:18:17.945Z",
+      "source_hash": "4edf764235dd4a597b06a3de04d51acf7ec7da5d7532a84952d4a455094e8ff8"
     },
     "plan_approval": {
       "human": "siva-rgb (owner)",
-      "reason": "Plan unchanged; re-approved after the FR-204 amendment",
-      "at": "2026-11-28T10:53:03.064Z",
-      "source_hash": "59d90f46eef2c7fd947db0eef6899623f0d801283d5b4ed6021556d80693c2bc"
+      "reason": "Plan unchanged; re-approved after the M62 spec re-approval",
+      "at": "2026-12-02T02:18:18.140Z",
+      "source_hash": "4edf764235dd4a597b06a3de04d51acf7ec7da5d7532a84952d4a455094e8ff8"
     }
   },
   "artifacts": [
@@ -471,6 +488,11 @@
         "AC-118",
         "AC-119",
         "AC-12",
+        "AC-120",
+        "AC-121",
+        "AC-122",
+        "AC-123",
+        "AC-124",
         "AC-13",
         "AC-14",
         "AC-15",
@@ -687,7 +709,15 @@
         "FR-205",
         "FR-206",
         "FR-207",
+        "FR-208",
+        "FR-209",
         "FR-21",
+        "FR-210",
+        "FR-211",
+        "FR-212",
+        "FR-213",
+        "FR-214",
+        "FR-215",
         "FR-22",
         "FR-23",
         "FR-24",
@@ -834,16 +864,20 @@
         "NFR-62",
         "NFR-63",
         "NFR-64",
+        "NFR-65",
+        "NFR-66",
+        "NFR-67",
+        "NFR-68",
         "NFR-7",
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "5a76c7cc5051f6390e7bea3b91d95ff1c3212c682096ed44b2e4df4408149acb",
+      "source_hash": "155635bc7a97a6fe088be3d81140b22388065672013f750d0b4d662a8bf9a7f7",
       "approval": {
         "human": "siva-rgb (owner)",
-        "reason": "Owner approved the FR-204 Workspaces kept amendment: each release under the run row's lock, conditions read again, replacing the declared claim/release window (M61 Docker proof found it)",
-        "at": "2026-11-28T10:53:02.607Z",
-        "source_hash": "5a76c7cc5051f6390e7bea3b91d95ff1c3212c682096ed44b2e4df4408149acb"
+        "reason": "Re-approved after M62: FR-209 usage clause (DECISION-dcb72137) and end clause (DECISION-7bf321c8) amended with the owner's approval",
+        "at": "2026-12-02T02:18:17.707Z",
+        "source_hash": "155635bc7a97a6fe088be3d81140b22388065672013f750d0b4d662a8bf9a7f7"
       }
     }
   ],
@@ -3227,6 +3261,54 @@
       "status": "accepted",
       "source": "M61 review round 1 report, 2026-11-30; author's mutant runs",
       "recorded_at": "2026-11-29T20:37:47.124Z"
+    },
+    {
+      "id": "DECISION-c19b8bd6",
+      "title": "Phase 6 increment 3 scope: replay (reconstruct, then re-execute) plus plan, child and budget-lease recovery",
+      "text": "Owner, 2026-11-30, after M61: increment 3 builds both kinds of replay, the read-only one first. (1) Reconstruct: a run rebuilt turn by turn from its stored events and messages, checked against its stored state. (2) Re-execute: a stored run run again with its recorded model answers and tool results substituted, nothing live called and nothing repeated. It also closes the gaps increment 2 left (P6-D24): runs with a plan, runs spending a caller's budget lease, and running child runs become recoverable. If the draft's review finds this too large for one increment, the spec may propose a fourth, for the owner to approve. Delegating runs and MCP input requests stay out unless the owner adds them.",
+      "status": "accepted",
+      "source": "Owner answers 2026-11-30: 'Both, read-only first (Recommended)', 'Replay + plan and child recovery (Recommended)'",
+      "recorded_at": "2026-11-30T06:09:33.573Z"
+    },
+    {
+      "id": "DECISION-b6dbf984",
+      "title": "Phase 6 finishes in four increments: replay is increment 3, plan/child/lease recovery is increment 4",
+      "text": "Owner, 2026-11-30, after the increment 3 inventory: the scope chosen in DECISION-c19b8bd6 is split. Increment 3 is replay: the read-only rebuild of a run from what is stored, checked against its stored state, then the recording a re-run needs (requests, the model's original answers, hook rewrites, pinned clocks and ids) and the re-run itself, nothing live called. Increment 4 is recovery of child runs and budget-lease runs, then plan runs, including the gap found by the inventory: a plan node's PlanNodeStarted/Finished event commits on its own connection before the node's status row commits (postgres.py _transition, plan.py emit_transition), so a crash between the two leaves the event without the status. Each increment ends with its own contention example. Amends P6-D20 (three increments) and DECISION-62c766a6; Phase 6 ends, and publishing happens, after increment 4.",
+      "status": "accepted",
+      "source": "Owner answer 2026-11-30: '4 increments: replay, then recovery (Recommended)'; increment 3 inventory",
+      "recorded_at": "2026-11-30T06:42:58.290Z"
+    },
+    {
+      "id": "DECISION-a8df99f2",
+      "title": "Increment 3 replay design: hashed requests and original answers recorded, strict re-run, in memory",
+      "text": "Owner, 2026-11-30: (1) Recording: from increment 3 on, each model call stores a hash of its request (instructions, tool schemas, settings, messages) and the model's original answer before any after_model hook, with its structured output; no full request text. A re-run rebuilds each request from the caller's spec and tools, as resume does, and compares hashes. (2) Divergence: a re-run is strict; every model answer and tool result comes from the record, nothing live is ever called, and the first difference ends it with a report naming the turn and what differed. No continuing live from a divergence (no fork). (3) Output: a re-run writes nothing to the database; it returns its result, its events and its comparison with the original.",
+      "status": "accepted",
+      "source": "Owner answers 2026-11-30: 'Hashes + original answer (Recommended)', 'Stop and report (Recommended)', 'In memory only (Recommended)'",
+      "recorded_at": "2026-11-30T08:03:23.234Z"
+    },
+    {
+      "id": "DECISION-f2316cd8",
+      "title": "FR-209 amended: an orchestrator's criterion ToolCalled is exempt from the keys rule",
+      "text": "Owner, 2026-11-30, during M62: a plan run's orchestrator runs its tool_succeeds acceptance checks as real tools on the run's own event stream (orchestrator.py, ToolCall id criterion-<uuid>); no model call issued them, so FR-209's 'every ToolCalled matches exactly one call' reported false discrepancies on a correct plan run in example 51. Such a ToolCalled is matched to no call and counted exempt (skip 'criterion ToolCalled'), declared; any other unmatched ToolCalled is still reported. SPEC.md edited during M62; the spec is re-approved after M62 closes (requeue-first rule).",
+      "status": "accepted",
+      "source": "Owner answer 2026-11-30 'Approve the amendment (Recommended)'; M62 example 51 plan run",
+      "recorded_at": "2026-11-30T12:55:56.146Z"
+    },
+    {
+      "id": "DECISION-dcb72137",
+      "title": "FR-209 amended: a failed run with a billed call whose ModelCalled is missing is usage-exempt",
+      "text": "Owner, 2026-12-01, M62 round 1 finding N1: FR-209 exempted a run failed in its after_model hook whose ModelCalled write may have been swallowed, yet reported a store failure in a ModelCalled write; the swallowed write is itself a store failure, so the stored rows cannot tell the two apart. Chosen: a failed run whose usage columns exceed its ModelCalled sum (a billed call with no stored event) is counted exempt from usage and cost, whatever caused it, declared; a run whose every billed call has its ModelCalled, a hook failure or a HALT included, is checked. SPEC.md FR-209 edited during M62; re-approved after M62 closes (requeue first).",
+      "status": "accepted",
+      "source": "SPEC.md FR-209",
+      "recorded_at": "2026-12-01T02:17:24.153Z"
+    },
+    {
+      "id": "DECISION-7bf321c8",
+      "title": "FR-209 amended: a run finished from its stored terminal event is checked by the end rule",
+      "text": "Owner, 2026-12-02, M62 round 2 finding F3: FR-209 exempted from the end rule a run finished from its stored terminal event (FR-204), but run_events has no timestamp and the row such a finish writes (event status, cost_usd NULL, no RunResumed) is the same as an abandoned run's or a run of unknown cost, so the stored rows cannot single it out. Chosen: such a run is checked, not exempted (its comparison agrees by construction), declared; the code is unchanged. SPEC.md FR-209 edited during M62; re-approved after M62 closes (requeue first).",
+      "status": "accepted",
+      "source": "SPEC.md FR-209; M62 round 2 F3",
+      "recorded_at": "2026-12-01T18:12:01.811Z"
     }
   ],
   "knowledge": [
@@ -4709,6 +4791,70 @@
       "source": ".genesis/reviews/M59-review-prompt.md",
       "tags": [],
       "recorded_at": "2026-11-26T03:33:43.632Z"
+    },
+    {
+      "id": "KNOWLEDGE-cc855118",
+      "title": "Increment 3 spec draft review round 1 (Fable 5.2): 10 blocking, 13 should-fix, 7 nits, all addressed",
+      "text": "Read-only review of the Phase 6 increment 3 draft, 2026-11-30. Verified first-hand: migration 0033 taken (now 0034); resume's manifest comparison would refuse the very changes the examples make (re-run now compares no manifest field, P6-D37); messages and events have separate sequence spaces (turn assembly rule in FR-208); the compactor, re-ask count and control.failure reset at a resume (FR-214 resets at each stored RunResumed); answers not uniquely keyed by turn (served by ordinal, superseded ones skipped); a child's config cannot be rebuilt by a caller (re-run refuses child, plan and budget_lease, increment 4's); key, usage/cost, result and approval rules corrected to what FR-203/FR-204/FR-205 allow; raising stand-ins are absorbed by the total boundaries (use counts plus a control run instead); describe reads host files (not run at a re-run); decisions unique by schema (rule and alteration replaced); interruptions gain message_seq and position; three ModelCalled write paths each record the answer; canonical JSON defined; snapshot read; M64 split into M64 and M65, the exit signal M66; P6-D33 states it amends DECISION-b6dbf984 on clocks and ids.",
+      "source": "Increment 3 draft review 2026-11-30",
+      "tags": [],
+      "recorded_at": "2026-11-30T08:17:30.308Z"
+    },
+    {
+      "id": "KNOWLEDGE-7bf79c83",
+      "title": "Increment 3 spec draft review round 2 (Opus 5.5): 4 blocking, 18 should-fix, 5 nits, all addressed",
+      "text": "Second read-only review, 2026-11-30, not approving. Verified first-hand: orphans get no terminal event or usage (settle_resumed docstring); ModelCalled's combined write depends on the session store, not the sink (loop.py combined = hasattr append_turn); decisions are approve/reject only. Repairs: every result gains stage (resolve, validate, permission, hook, approval, ran, cancelled, unknown, lost) and call_hash (null when no hook ran), carried through paused_turns.finished, paused_turn, _continue_paused and abandon, so refused and cancelled calls no longer make a run not recorded; steps 1-5 at a re-run decide only the stage, the stored result always enters history; model_answers stores message_seq, stop_reason, usage and cost so it serves a response alone, with tenancy FK and ordinal under the events lock; orphan, hook-changed stop reason, swallowed raise-path ModelCalled and running-with-terminal-event exemptions declared and counted; approvals judged by result provenance; end rule per status; superseded answers defined as compaction answers with no ContextCompacted before the next RunResumed; deterministic snapshot barrier and RunNotFound in example 51; example 53 names every run it needs (plan, budget_lease, MCP, compute- and child-cost budget stops, kills at compaction and point h) and alters one stored fact per rule; AC-124 lists 35 single-subject removals; clocks/ids moved to proposed default P6-D39; NFR-65 lists the test/example edits including example 49's write counts; RunNotReplayable for both in-memory refusals; async methods.",
+      "source": "Increment 3 draft review round 2, 2026-11-30",
+      "tags": [],
+      "recorded_at": "2026-11-30T09:16:42.526Z"
+    },
+    {
+      "id": "KNOWLEDGE-11707be8",
+      "title": "Increment 3 spec draft review round 3 (Sonnet 5.5): 4 blocking, 13 should-fix, 6 nits, all addressed",
+      "text": "Third read-only review, 2026-11-30, verdict ready after fixes. B1 a stale 24-item AC-124 list left by the author's line-swap script (verified, removed). B2 stage/call_hash had no carrier to the TOOL message: append and append_turn gain optional keyword-only stages/answer parameters, listed in NFR-65 with the example 49 and test wrappers that change. B3 stage comparison: stored ran/cancelled/unknown/lost agree with any call passing steps 1-5; call_hash compared only for stored hook/approval/ran. B4 keys rule vacuous when events were matched by key: events now matched by tool_call_id, the carried key checked against the recomputed one. Should-fix: stage taken from the step entered last (catch-all, slot failure, ToolBlocked never ran); model_answers gains event_seq, joined on it; pre-M63 pairing by turn; lost notice placed by gap, appended once; delegating re-run made explicit proposed default P6-D40 (DECISION-c19b8bd6 had kept delegating runs out unless the owner adds them); Delegation.approval and compaction threshold replace changes that could not diverge; example 53 adds a model-cost-only budget stop, a lost-workspace recovery, an in-memory refusal, exact refusal reasons; barrier fired exactly once; approvals by stage from M63; null command cost counts zero; reason compared only from a stored terminal event, a missing one not recorded; setup rule renamed; M64 split into M64 (model side) and M65 (tool side), M66 compacted/recovered/delegating, M67 exit; M63 gains a sufficiency test; custom session store declared not recorded; replay takes spec like resume.",
+      "source": "Increment 3 draft review round 3, 2026-11-30",
+      "tags": [],
+      "recorded_at": "2026-11-30T09:27:18.944Z"
+    },
+    {
+      "id": "KNOWLEDGE-9f380201",
+      "title": "Increment 3 spec draft review round 4 (Fable 5.2): 3 blocking, 8 should-fix, 10 nits, all addressed",
+      "text": "Fourth read-only review, 2026-11-30, NOT YET. Verified first-hand: input-request interruptions take accept/decline/cancel (0018); example 50 and tests/test_durable_resume.py wrap PostgresSessionStore.append with fixed two-argument functions; a cancel gives unprepared calls executor.cancelled. Repairs: a stored stage of cancelled/unknown/lost exempts a call from every step 1-5 comparison at a re-run; new stage ready (passed steps 1-5, tool never begun) for slot failures, failed record writes and ToolBlocked; call_hash compared only for approval/ready/ran with a non-null hash; approvals rule judges tool_approval interruptions only, input requests placed by tool_call_id and exempt; stages carrier named on append, append_lost, turn_prepared, paused_call_finished, append_pause, passed whenever the store has append_turn; NFR-65 lists examples 49/50 wrappers, three test files, and re-keying of the text-keyed removal tables; failed end loop-decided by fixed reasons; delegating child charged at the call whose result names it, else at the next RunResumed; pre-M63 pairing in order with a confirmed no-message rule; turns rule without exception; lost notice after the gap's TOOL message; M63 sufficiency test rebuilds requests through the assembler, plus a stripped pre-M63 run test; event_seq null under a non-joining sink; AC-124 rebuilt as 40 single-subject removals including re-ask reset, four not-recorded conditions, and the record-exhausted divergence; example 53 adds a re-ask-across-kill run and refusal-order check.",
+      "source": "Increment 3 draft review round 4, 2026-11-30",
+      "tags": [],
+      "recorded_at": "2026-11-30T09:40:36.548Z"
+    },
+    {
+      "id": "KNOWLEDGE-5990b539",
+      "title": "Increment 3 spec draft review round 5 (Opus 5.5): 1 blocking, 7 should-fix, 5 nits, all addressed",
+      "text": "Fifth read-only review, 2026-11-30, NOT YET. Verified first-hand: a rejected, expired or standing-rejected call's result has an internal_tool decision source (executor.rejected), so the pre-M63 approvals judgement by an executor_error source was wrong. Repairs: before M63 a call ran when its ToolCalled has a non-null started_at, else a decision source or a tool-error of a pre-step-6 type marks it not run, else unjudged; a reject gives a stage other than ran; failed-end classification by fixed reasons, max_turns_exceeded always loop-decided, a turn answer with no message; recorded output defined for completed, FR-26 reasons and output_contract_violation; NFR-65 names example 50's _insert_paused_turn replacement and test_compaction_record's _insert_message replacement; example 53 offers MCP tools only to its named MCP run and names approval, refusal, hook-rewrite and held-running runs; writes-nothing counted over rows not of the writer process's runs; child charge includes usage; not recorded on a null event_seq or no terminal event; lost notice at its stored position; small precision fixes.",
+      "source": "Increment 3 draft review round 5, 2026-11-30",
+      "tags": [],
+      "recorded_at": "2026-11-30T09:52:08.821Z"
+    },
+    {
+      "id": "KNOWLEDGE-b2aba679",
+      "title": "Increment 3 spec draft review round 6 (Sonnet 5.5): APPROVE, nothing blocking; 8 should-fix and 7 nits closed",
+      "text": "Sixth read-only review, 2026-11-30, approved with nothing blocking, so under DECISION-c697f36c the last round. All its items closed in the same round: pre-M63 approval judgement limited to ToolApprovalCheckFailed and WorkspaceLost as not-run, ToolCancelled and OutcomeUnknown unjudged; branched comparisons (stage, needs-approval) each get a changed run in example 53; a null event_seq altered run and refusal; example 53's writer runs in a third tenancy and writes-nothing is counted over the two re-run tenancies, claim_leases by key prefix; plan and budget_lease runs built as example 51 builds them, no MCP server outside the named MCP run, random runs' re-runs refused with a stated reason or undiverged; hashes computed on the store's worker thread from the call as the store would return it (JSONB number normalisation), with numeric edge cases in M63's test; NFR-65's bound measures the whole write including the hash; null child cost makes the parent's spend unknown, declared; ran means the tool's code was invoked, not _CallState.ran; new session-store method append_answer(run_id, sink, event, answer) named; provider_response_id served from the joined ModelCalled; last recorded ToolCalled served; new public names exported and the export test listed; stale review counts corrected.",
+      "source": "Increment 3 draft review round 6, 2026-11-30",
+      "tags": [],
+      "recorded_at": "2026-11-30T10:02:08.416Z"
+    },
+    {
+      "id": "KNOWLEDGE-ea9994ee",
+      "title": "M62 pre-review (Sonnet 5.5) and its repairs",
+      "text": "Runtime probes and mutants, 2026-11-30. 12 of 16 replay.py mutants and the READ ONLY mutant survived example 51 and the tests; findings: unmatched ToolCalled only counted, results rule holes (stray result, last-message exemption), message-less pairing before a resume, ambiguous interruption placement, no read-only witness, and nits (Turn turn record, child approval events, null cost_usd, _end double count, status fallback, reconstruct annotation). All repaired in M62: rule-branch unit tests on synthetic stored rows, a read-only witness with a control write, and the build/rule fixes; a 17-mutant harness kills every mutant. Example 51's plan run then led to the FR-209 criterion exemption (DECISION-f2316cd8). Gates passed once on source hash acd5ba39 (2026-12-01).",
+      "source": ".genesis/reviews/M62-review-prompt.md",
+      "tags": [],
+      "recorded_at": "2026-11-30T18:45:27.014Z"
+    },
+    {
+      "id": "KNOWLEDGE-41b4b313",
+      "title": "M62 r3 note: usage exemption needs a traced last turn",
+      "text": "replay._usage_and_cost exempts a failed run whose usage columns exceed its ModelCalled sum only when its last non-compaction turn has its message (traceless, round 1 N1c, which keeps a HALT's stored call checked). FR-209 as amended states the exemption without that condition. They differ only when a swallowed ModelCalled write is followed by a later message-less turn, which needs two failures in one run; the code then reports rather than exempts. Owner chose to record it with no change (2026-12-02).",
+      "source": "M62 round 3 review (Sonnet 5.5)",
+      "tags": [],
+      "recorded_at": "2026-12-02T02:17:52.550Z"
     }
   ],
   "tasks": [
@@ -4731,9 +4877,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb (owner)",
-            "reason": "Owner approved the FR-204 Workspaces kept amendment: each release under the run row's lock, conditions read again, replacing the declared claim/release window (M61 Docker proof found it)",
-            "source_hash": "728c7ba1678e66746e91df5231e07a3654f5fae31430abf17c32f98a190696ab",
-            "observed_at": "2026-11-28T10:53:02.607Z"
+            "reason": "Re-approved after M62: FR-209 usage clause (DECISION-dcb72137) and end clause (DECISION-7bf321c8) amended with the owner's approval",
+            "source_hash": "41dd713984fe9f0ee5812109e6e2627b36834298521fba111f9e14b6d0ff41e7",
+            "observed_at": "2026-12-02T02:18:17.707Z"
           }
         }
       ],
@@ -4743,7 +4889,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-11-28T10:53:02.607Z"
+      "updated_at": "2026-12-02T02:18:17.707Z"
     },
     {
       "id": "M1-primitives",
@@ -9149,6 +9295,348 @@
       "limitations": [],
       "created_at": "2026-11-25T10:07:27.582Z",
       "updated_at": "2026-11-30T03:29:39.936Z"
+    },
+    {
+      "id": "M62-reconstruct",
+      "outcome": "Any stored run is rebuilt turn by turn from Postgres in one read-only snapshot and checked against its stored state, every discrepancy named and every rule's examined count reported (example 51)",
+      "state": "done",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [],
+      "requirements": [
+        "FR-208",
+        "FR-209",
+        "FR-210",
+        "AC-120",
+        "NFR-66",
+        "NFR-67"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_reconstruct.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M62-reconstruct-unit.json",
+            "source_hash": "41dd713984fe9f0ee5812109e6e2627b36834298521fba111f9e14b6d0ff41e7",
+            "hash": "6a6258ce10311cf017844fcbdcde2963eafdf5294729de9a7026a5870b7d42b1",
+            "observed_at": "2026-12-01T18:33:03.503Z"
+          }
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M62-reconstruct-regression.json",
+            "source_hash": "41dd713984fe9f0ee5812109e6e2627b36834298521fba111f9e14b6d0ff41e7",
+            "hash": "e590dcaaf4af0912b10991573d36c4066192d38e672e5a096e7f2211260661c2",
+            "observed_at": "2026-12-01T21:34:40.564Z"
+          }
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M62-reconstruct-docker.json",
+            "source_hash": "41dd713984fe9f0ee5812109e6e2627b36834298521fba111f9e14b6d0ff41e7",
+            "hash": "a71c4f266bcf35664c533e42a113d74f0ac167c6d83fcc33aded933f5c3cdf49",
+            "observed_at": "2026-12-02T00:10:30.957Z"
+          }
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "Round 3 (Sonnet 5.5, fresh) approved with nothing blocking after rounds 1 and 2 rejected and were repaired; author verified the round 2 mutants first-hand (7 of 7 killed, files restored), baseline unchanged; unit, regression and docker gates pass on 41dd7139. Round 3 note recorded as KNOWLEDGE-41b4b313, no change (owner).",
+            "source_hash": "41dd713984fe9f0ee5812109e6e2627b36834298521fba111f9e14b6d0ff41e7",
+            "observed_at": "2026-12-02T02:17:58.038Z"
+          }
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-11-30T10:35:07.954Z",
+      "updated_at": "2026-12-02T02:17:58.279Z"
+    },
+    {
+      "id": "M63-answer-recording",
+      "outcome": "Every model call on Postgres records its request hash and the model's original answer with its ModelCalled, every call result its stage and call hash, every interruption its position, and the recording is shown sufficient for a re-run",
+      "state": "active",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [
+        "M62-reconstruct"
+      ],
+      "requirements": [
+        "FR-211",
+        "AC-121",
+        "NFR-65",
+        "NFR-68"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_answer_recording.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-11-30T10:35:08.195Z",
+      "updated_at": "2026-11-30T10:35:08.196Z"
+    },
+    {
+      "id": "M64-replay-model",
+      "outcome": "A recorded run whose calls all ran is re-run in memory with recorded answers served and compared, budgets charged from the record, its end compared, nothing written and nothing live called (example 52)",
+      "state": "queued",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [
+        "M63-answer-recording"
+      ],
+      "requirements": [
+        "FR-212",
+        "FR-213",
+        "NFR-66",
+        "NFR-67"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_replay.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py tests/test_replay.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-11-30T10:35:08.451Z",
+      "updated_at": "2026-11-30T10:35:08.452Z"
+    },
+    {
+      "id": "M65-replay-tools",
+      "outcome": "A re-run's tool side: steps 1 to 5 run live and decide only the stage, call hashes and needs-approval compared, recorded decisions served without waiting, stored results always entering history",
+      "state": "queued",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [
+        "M64-replay-model"
+      ],
+      "requirements": [
+        "FR-212",
+        "FR-213",
+        "AC-122"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_replay.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py tests/test_replay.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-11-30T10:35:08.723Z",
+      "updated_at": "2026-11-30T10:35:08.724Z"
+    },
+    {
+      "id": "M66-replay-recovered",
+      "outcome": "Compacted, recovered, abandoned and delegating runs re-run as one continuous run: resets at each stored RunResumed, superseded answers skipped, the lost notice placed, children's spend charged",
+      "state": "queued",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [
+        "M65-replay-tools"
+      ],
+      "requirements": [
+        "FR-214",
+        "AC-123"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_replay_recovered.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py tests/test_replay.py tests/test_replay_recovered.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-11-30T10:35:08.993Z",
+      "updated_at": "2026-11-30T10:35:08.994Z"
+    },
+    {
+      "id": "M67-replay-contention",
+      "outcome": "Runs of two tenancies killed, recovered and abandoned across processes are each rebuilt with no discrepancy and re-run with no divergence, each change diverging where it first reaches, nothing written, nothing live called, nothing crossed, Phase 6 increment 3 exit signal (example 53)",
+      "state": "queued",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [
+        "M66-replay-recovered"
+      ],
+      "requirements": [
+        "FR-215",
+        "AC-124",
+        "NFR-65",
+        "NFR-66",
+        "NFR-67"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_replay_contention.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py tests/test_replay.py tests/test_replay_recovered.py tests/test_replay_contention.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-11-30T10:35:09.250Z",
+      "updated_at": "2026-11-30T10:35:09.250Z"
     }
   ],
   "learning_proposals": [],
@@ -11483,6 +11971,60 @@
       "task": "M61-recovery-contention",
       "human": "siva-rgb (owner)",
       "reason": "Independent review round 1 (Sonnet 5.5) approved; F1 repaired with a test that fails without the row lock, N1 and N2 dispositioned (DECISION-c4e9b249); all three gates passed on the final source hash 1103b670",
+      "revision": null
+    },
+    {
+      "id": "3ec3d104-06cc-46ad-822f-01377bfbc3fe",
+      "at": "2026-12-01T02:07:47.158Z",
+      "action": "reject",
+      "task": "M62-reconstruct",
+      "human": "siva-rgb (owner)",
+      "reason": "M62 round 1 independent review (Fable 5.2) REJECT, reproduced first-hand: B1 the no-message pairing applies whatever the calls, so a correct run halted after a recovery or a re-ask is mis-paired (false 'keys: ToolCalled h matches no call', no skip); B2 replay reads approval events' interruption_id but the SDK writes 'interruption', so approval placement never fires, every own approval event is counted a child's, and deleted decisions on calls that ran go unreported (unit tests used an unstorable key); B3 check() raises TypeError on a stored ModelCalled without turn and reports 8,297 pre-migration-0003 runs' NULL usage columns as discrepancies instead of counted skips. Non-blocking, fixed this milestone: N1 hook-failure usage exemption inverted; N2 orphan exempts every message from results; N3 criterion exemption not tied to a plan run; N4 uncounted subjects; N5 repairs with no killing test (B,D,E,I,C,H,F,G mutants survive); N6 example 51 gains a workspace-command run (owner); N7 test docstring false on cleanup; N8 dead reconstruct call in example 51.",
+      "revision": null
+    },
+    {
+      "id": "60ca928e-9b89-4200-b72b-9933b9e9eb8c",
+      "at": "2026-12-01T02:07:47.410Z",
+      "action": "resume",
+      "task": "M62-reconstruct",
+      "human": "siva-rgb (owner)",
+      "reason": "Repair round for M62 round 1's rejection: fix B1-B3 and N1-N8 with a killing test each, then gates once and round 2 on a model other than Fable 5.2.",
+      "revision": null
+    },
+    {
+      "id": "c8faa031-4ae5-4e21-8322-2fab48581ce3",
+      "at": "2026-12-01T18:10:18.237Z",
+      "action": "reject",
+      "task": "M62-reconstruct",
+      "human": "siva-rgb (owner)",
+      "reason": "Round 2 (Opus 5.5) REJECT: F1 blocking, pairing gives a halted-then-killed call the recovered call message with no skip (FR-208 undecidable pairing); F2-F5 non-blocking. Owner: fix all, short round 3.",
+      "revision": null
+    },
+    {
+      "id": "705f3d44-7c91-41a2-bff4-2da627ef5991",
+      "at": "2026-12-01T18:10:18.542Z",
+      "action": "resume",
+      "task": "M62-reconstruct",
+      "human": "siva-rgb (owner)",
+      "reason": "Repair round 2 findings F1-F5 in M62.",
+      "revision": null
+    },
+    {
+      "id": "9dee56f7-8914-460a-9a42-c1cb946bbd70",
+      "at": "2026-12-02T02:17:58.038Z",
+      "action": "approve",
+      "task": "M62-reconstruct",
+      "human": "siva-rgb (owner)",
+      "reason": "Round 3 (Sonnet 5.5, fresh) approved with nothing blocking after rounds 1 and 2 rejected and were repaired; author verified the round 2 mutants first-hand (7 of 7 killed, files restored), baseline unchanged; unit, regression and docker gates pass on 41dd7139. Round 3 note recorded as KNOWLEDGE-41b4b313, no change (owner).",
+      "revision": null
+    },
+    {
+      "id": "af4fa572-b01d-47c8-a639-028ffb9541ac",
+      "at": "2026-12-02T02:18:17.275Z",
+      "action": "requeue",
+      "task": "M63-answer-recording",
+      "human": "siva-rgb (owner)",
+      "reason": "Requeued before re-approving SPEC.md after M62's FR-209 amendments (DECISION-dcb72137, DECISION-7bf321c8)",
       "revision": null
     }
   ],

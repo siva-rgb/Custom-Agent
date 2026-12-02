@@ -47,6 +47,8 @@ from .errors import (
     ClaimLeaseLost,
     RunLeaseLost,
     RunNotResumable,
+    RunNotFound,
+    RunNotReplayable,
     RunDetached,
     OutcomeUnknown,
     WorkspaceLost,
@@ -91,6 +93,7 @@ from .primitives import (
     TrustZone,
 )
 
+from .replay import CheckReport, Discrepancy, RunRecord
 from .version import __version__
 
 __all__ = [
@@ -202,7 +205,12 @@ __all__ = [
     "ClaimLeaseLost",
     "RunLeaseLost",
     "RunNotResumable",
+    "RunNotFound",
+    "RunNotReplayable",
     "RunDetached",
+    "RunRecord",
+    "CheckReport",
+    "Discrepancy",
     "OutcomeUnknown",
     "WorkspaceLost",
     "PlanNotFound",

@@ -107,6 +107,8 @@ EXPECTED_EXAMPLES = {
     "49_crash_recovery.py",
     # FR-207 (M61): Phase 6 increment 2's exit signal.
     "50_recovery_contention.py",
+    # FR-210 (M62): rebuilding a run and checking it.
+    "51_reconstruct.py",
 }
 
 
