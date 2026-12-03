@@ -1,0 +1,22 @@
+{
+  "task": "M69-prompt-caching",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_prompt_caching.py -q -p no:cacheprovider",
+  "started_at": "2026-12-03T03:47:06.357Z",
+  "observed_at": "2026-12-03T03:47:20.064Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "..................                                                       [100%]\r\n18 passed in 12.92s\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "b9f0f2983ee7e600487ff3c05fa173bc87356b69",
+    "dirty": true
+  },
+  "source_hash": "d0d2a964ab6ee6a746f914d0cfa9042ac6cac484587ca013c1be1e48cb6d2d04",
+  "environment": {
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "a905f1e8cf937ac14795ccd8d648018eb34e658a924fd6993c42eca44c14cd41"
+}

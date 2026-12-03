@@ -102,6 +102,8 @@ def run_comparison(
     verifier: Any = None,
     witness: tuple[bytes, str] | None = None,
     sweep: Any = None,
+    cache_prompts: bool | None = None,
+    baseline: pathlib.Path | None = None,
 ) -> Comparison:
     """Run every task on every arm, write the report, and return the rows.
 
@@ -120,6 +122,8 @@ def run_comparison(
         raise ValueError("code tasks need the verifier")
     if any(task.group == "fetch" for task in sandbox_tasks) and witness is None:
         raise ValueError("fetch tasks need the harness's witness")
+    # FR-219 (M69 review F2): read before any task runs, so a bad baseline fails now, not after the runs.
+    compared = None if baseline is None else report_module.baseline_entry(pathlib.Path(baseline))
     rows: list[dict[str, Any]] = []
     metadata: dict[str, Any] = {"date": (stamp or datetime.now(timezone.utc).isoformat(timespec="seconds"))}
     try:
@@ -167,6 +171,11 @@ def run_comparison(
         "images": dict(image_digests or {}),
         "pricing": pricing.to_json() if hasattr(pricing, "to_json") else str(pricing),
     }
+    # FR-219 (M69): whether this SDK's arm marked its prompts, and an earlier report's totals to set beside.
+    if cache_prompts is not None:
+        metadata["cache_prompts"] = cache_prompts
+    if compared is not None:
+        metadata["baseline"] = compared
     json_path, markdown_path = report_module.write_report(metadata, rows, reports_dir)
     return Comparison(rows=rows, metadata=metadata, json_path=json_path, markdown_path=markdown_path)
 

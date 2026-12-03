@@ -67,7 +67,13 @@ class OpenAICompatibleModelClient:
         retry: RetryPolicy | None = None,
         max_tokens: int | None = 1024,
         error_body_timeout: float = 5.0,
+        cache_prompts: bool = True,
     ) -> None:
+        if type(cache_prompts) is not bool:
+            raise ValueError(f"cache_prompts must be a bool, got {type(cache_prompts).__name__}")
+        # FR-218 (M69): mark the prompt's prefix for providers that cache only what is marked;
+        # turned off for good by the first refusal (see _send).
+        self._cache_prompts = cache_prompts
         self._base_url = base_url if base_url.endswith("/") else base_url + "/"
         self._api_key = api_key if isinstance(api_key, Secret) else Secret(api_key)
         self._model = model
@@ -291,7 +297,18 @@ class OpenAICompatibleModelClient:
             raise ModelError(self._describe_failure(exc)) from exc
 
     async def _send(self, request: ModelRequest) -> ModelResponse:
-        payload = self.build_payload(request)
+        marked = self._cache_prompts
+        try:
+            return await self._send_built(self.build_payload(request))
+        except ModelError as exc:
+            # FR-218: a 4xx naming the marker is a refusal, not a failure. The call is made once more
+            # without markers, and this client sends none again.
+            if not (marked and type(exc) is ModelError and "cache_control" in str(exc).lower()):
+                raise
+            self._cache_prompts = False
+            return await self._send_built(self.build_payload(request))
+
+    async def _send_built(self, payload: dict[str, Any]) -> ModelResponse:
         try:
             return await self._send_payload(payload)
         except ModelError as exc:
@@ -464,7 +481,18 @@ class OpenAICompatibleModelClient:
             if request.strict_output:  # FR-217: refused like any response_format, above
                 json_schema["strict"] = True
             payload["response_format"] = {"type": "json_schema", "json_schema": json_schema}
+        if self._cache_prompts:
+            self._mark_for_cache(wire)
         return payload
+
+    @staticmethod
+    def _mark_for_cache(wire: list[dict[str, Any]]) -> None:
+        """FR-218, P6-D45: two breakpoints -- the system message, which caches the tools and instructions
+        before it, and the last message with text, which caches the history for the next turn."""
+        texts = [i for i, m in enumerate(wire) if isinstance(m.get("content"), str) and m["content"]]
+        for i in {*texts[-1:], *(i for i in texts if wire[i]["role"] == "system")}:
+            wire[i]["content"] = [{"type": "text", "text": wire[i]["content"],
+                                   "cache_control": {"type": "ephemeral"}}]
 
     # --- translation: provider -> canonical ---------------------------------
 

@@ -77,7 +77,7 @@ def build(handler, **kwargs):
         api_key="secret-key-value",
         model="openai.gpt-4o-mini",
         client=http,
-        **kwargs,
+        **{"cache_prompts": False, **kwargs},  # NFR-69 (M69): these checks pin M62's unmarked payload
     )
 
 

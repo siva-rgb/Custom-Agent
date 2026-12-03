@@ -120,6 +120,8 @@ def build_markdown(metadata: dict[str, Any], rows: list[dict[str, Any]]) -> str:
             f"{_median(taken, 'turns')} | {_median(taken, 'wall_ms')} | {_total(taken, 'cost_usd')} | "
             f"{_total(taken, 'sdk_cost_estimate_usd')} |"
         )
+    if "cache_prompts" in metadata or "baseline" in metadata:
+        lines += _cache_section(metadata, rows, arms)
     if setups:
         # FR-181: per kind and overall, each gap as measured.
         lines += ["", "## By kind", "",
@@ -180,6 +182,62 @@ def build_markdown(metadata: dict[str, Any], rows: list[dict[str, Any]]) -> str:
 
 # The by-kind table's overall row (FR-181).
 ALL = "all"
+TOTALLED = ("prompt_tokens", "cache_read_tokens", "cache_write_tokens", "completion_tokens", "cost_usd")
+
+
+def arm_totals(rows: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """FR-219 (M69): each arm's totals over its runs, each unavailable when any run's count is."""
+    arms = list(dict.fromkeys(row["arm"] for row in rows))
+    return {arm: {key: _total([row for row in rows if row["arm"] == arm], key) for key in TOTALLED} for arm in arms}
+
+
+def baseline_entry(path: pathlib.Path) -> dict[str, Any]:
+    """FR-219: what an earlier report contributes to this one -- its per-arm totals, and the tasks,
+    repetitions and prices that decide whether the two are comparable (M69 review F3)."""
+    earlier = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    meta = earlier["metadata"]
+    return {"report": pathlib.Path(path).name, "date": meta["date"], "totals": arm_totals(earlier["rows"]),
+            "tasks": meta.get("tasks"), "repetitions": meta.get("repetitions"), "pricing": meta.get("pricing")}
+
+
+def _cache_section(metadata: dict[str, Any], rows: list[dict[str, Any]], arms: list[str]) -> list[str]:
+    """FR-219: what each arm read from and wrote to the provider's cache, and its totals beside an earlier
+    report's. It measures; it sets no target (P6-D46)."""
+    now = arm_totals(rows)
+    marking = metadata.get("cache_prompts")
+    lines = ["", "## Cache and cost", ""]
+    if marking is not None:
+        lines += [f"This SDK's arm {'marked' if marking else 'did not mark'} its prompts for caching "
+                  "(`OpenAICompatibleModelClient(cache_prompts=...)`); the Claude arm's CLI marks its own.", ""]
+    lines += ["| arm | prompt tokens | cache-read tokens | cache-write tokens | completion tokens | total cost |",
+              "|---|---|---|---|---|---|"]
+    for arm in arms:
+        t = now.get(arm, {})
+        lines.append(f"| {arm} | " + " | ".join(t.get(key, UNAVAILABLE) for key in TOTALLED) + " |")
+    baseline = metadata.get("baseline")
+    if baseline:
+        differ = [name for name in ("tasks", "repetitions", "pricing") if baseline.get(name) != metadata.get(name)]
+        alike = ("the same tasks, repetitions and prices" if not differ
+                 else f"NOT comparable as a whole: its {', '.join(differ)} differ from this run's")
+        lines += ["", f"Against {baseline['report']} ({baseline['date']}), {alike}:", "",
+                  "| arm | total cost then | total cost now | change | cache-read tokens then | cache-read tokens now |",
+                  "|---|---|---|---|---|---|"]
+        for arm in arms:
+            then, current = baseline["totals"].get(arm, {}), now.get(arm, {})
+            lines.append(f"| {arm} | {then.get('cost_usd', UNAVAILABLE)} | {current.get('cost_usd', UNAVAILABLE)} | "
+                         f"{_change(then.get('cost_usd'), current.get('cost_usd'))} | "
+                         f"{then.get('cache_read_tokens', UNAVAILABLE)} | {current.get('cache_read_tokens', UNAVAILABLE)} |")
+    return lines
+
+
+def _change(then: str | None, now: str | None) -> str:
+    from decimal import Decimal, InvalidOperation
+
+    try:
+        before, after = Decimal(then), Decimal(now)
+    except (TypeError, InvalidOperation):
+        return UNAVAILABLE
+    return UNAVAILABLE if not before else f"{(after - before) / before * 100:+.1f}%"
 
 
 def _kind_row(kind: str, arm: str, taken: list[dict[str, Any]]) -> str:

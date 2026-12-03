@@ -208,7 +208,7 @@ def http_client(handler, model="model-a", **kwargs):
         api_key=KEY,
         model=model,
         client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        **kwargs,
+        **{"cache_prompts": False, **kwargs},  # NFR-69 (M69): these checks pin M62's unmarked payload
     )
 
 

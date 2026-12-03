@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-12-03T01:35:25.504Z"
+    "updated_at": "2026-12-03T12:13:39.264Z"
   },
   "policy": {
     "ponytail": "full",
@@ -25,7 +25,7 @@
   "lifecycle": {
     "phase": "build",
     "status": "active",
-    "active_task": "M69-prompt-caching",
+    "active_task": "M70-token-streaming",
     "blocker": null,
     "next_action": "Run the task pre-flight."
   },
@@ -34,8 +34,8 @@
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-12-02T16:01:54.211Z",
-      "source_hash": "0a2c94605fb67678a61156b938cc47133307a71023f8dff3f0ede9a3a5ad1282",
+      "at": "2026-12-03T02:26:34.149Z",
+      "source_hash": "de827a2cf67ef6d8e7b6aaf2a408af0d68ac25c682c54ba52c5e133d28543e91",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -458,13 +458,13 @@
       ]
     },
     "plan_check": {
-      "at": "2026-12-02T16:01:55.141Z",
+      "at": "2026-12-03T02:26:34.650Z",
       "source_hash": "f99c569639694dcdecd10a46e9c109cdc1cf0422063a20ed67bb98e68969b3e8"
     },
     "plan_approval": {
       "human": "siva-rgb",
-      "reason": "owner chose Fix it in M68 for the resume gap, and approved the FR-216, NFR-69 and NFR-70 amendment (2026-12-02)",
-      "at": "2026-12-02T16:01:55.564Z",
+      "reason": "owner approved 2026-12-03: NFR-69 lists M69's one-line edit to the client helpers of test_model_client.py and test_honest_results.py (cache_prompts=False)",
+      "at": "2026-12-03T02:26:34.869Z",
       "source_hash": "f99c569639694dcdecd10a46e9c109cdc1cf0422063a20ed67bb98e68969b3e8"
     }
   },
@@ -894,12 +894,12 @@
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "0a2c94605fb67678a61156b938cc47133307a71023f8dff3f0ede9a3a5ad1282",
+      "source_hash": "de827a2cf67ef6d8e7b6aaf2a408af0d68ac25c682c54ba52c5e133d28543e91",
       "approval": {
         "human": "siva-rgb",
-        "reason": "owner chose Fix it in M68 for the resume gap, and approved the FR-216, NFR-69 and NFR-70 amendment (2026-12-02)",
-        "at": "2026-12-02T16:01:54.647Z",
-        "source_hash": "0a2c94605fb67678a61156b938cc47133307a71023f8dff3f0ede9a3a5ad1282"
+        "reason": "owner approved 2026-12-03: NFR-69 lists M69's one-line edit to the client helpers of test_model_client.py and test_honest_results.py (cache_prompts=False)",
+        "at": "2026-12-03T02:26:34.370Z",
+        "source_hash": "de827a2cf67ef6d8e7b6aaf2a408af0d68ac25c682c54ba52c5e133d28543e91"
       }
     }
   ],
@@ -4907,9 +4907,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb",
-            "reason": "owner chose Fix it in M68 for the resume gap, and approved the FR-216, NFR-69 and NFR-70 amendment (2026-12-02)",
-            "source_hash": "5f6facc9fcc551bcb388d94409888694f734591c22c40394617ad37c7d322204",
-            "observed_at": "2026-12-02T16:01:54.647Z"
+            "reason": "owner approved 2026-12-03: NFR-69 lists M69's one-line edit to the client helpers of test_model_client.py and test_honest_results.py (cache_prompts=False)",
+            "source_hash": "3394e5e69e875dee1704ddd482e87a99e7bc7be79388480f2b452193f8a40ada",
+            "observed_at": "2026-12-03T02:26:34.370Z"
           }
         }
       ],
@@ -4919,7 +4919,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-12-02T16:01:54.647Z"
+      "updated_at": "2026-12-03T02:26:34.370Z"
     },
     {
       "id": "M1-primitives",
@@ -9732,7 +9732,7 @@
     {
       "id": "M69-prompt-caching",
       "outcome": "Every request carries cache markers by default, a provider that refuses them is sent the call again without them, and the comparison rerun measures the cost",
-      "state": "active",
+      "state": "done",
       "risk": "medium",
       "owner": null,
       "scope": [],
@@ -9751,22 +9751,37 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_prompt_caching.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M69-prompt-caching-unit.json",
+            "source_hash": "d0d2a964ab6ee6a746f914d0cfa9042ac6cac484587ca013c1be1e48cb6d2d04",
+            "hash": "a905f1e8cf937ac14795ccd8d648018eb34e658a924fd6993c42eca44c14cd41",
+            "observed_at": "2026-12-03T03:47:20.064Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M69-prompt-caching-regression.json",
+            "source_hash": "d0d2a964ab6ee6a746f914d0cfa9042ac6cac484587ca013c1be1e48cb6d2d04",
+            "hash": "d4f3fe39cc7d945569ea4b760f249ad7d2eacf0fdc8b5bbf7331a4469a8d6ddd",
+            "observed_at": "2026-12-03T06:41:19.125Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb",
+            "reason": "Owner reviewed the M69 diff, the passing unit and regression gates, and the ADR-12 rerun (-11.2% cost); approved 2026-12-03",
+            "source_hash": "d0d2a964ab6ee6a746f914d0cfa9042ac6cac484587ca013c1be1e48cb6d2d04",
+            "observed_at": "2026-12-03T12:13:38.315Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -9775,12 +9790,12 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-12-02T09:45:54.382Z",
-      "updated_at": "2026-12-02T09:45:54.383Z"
+      "updated_at": "2026-12-03T12:13:39.263Z"
     },
     {
       "id": "M70-token-streaming",
       "outcome": "A run with stream_text yields the model's text as it is written through RunHandle.text(), while every stored record of the run is as an unstreamed run's",
-      "state": "queued",
+      "state": "active",
       "risk": "medium",
       "owner": null,
       "scope": [],
@@ -12246,6 +12261,24 @@
       "task": "M68-structured-output",
       "human": "siva-rgb",
       "reason": "owner approved 2026-12-03: Fable 5.2 review approved, nothing blocking; all 10 findings fixed with tests; gates pass on the final tree",
+      "revision": null
+    },
+    {
+      "id": "84293a6b-e252-40c8-af75-968284124f10",
+      "at": "2026-12-03T02:26:33.914Z",
+      "action": "requeue",
+      "task": "M69-prompt-caching",
+      "human": null,
+      "reason": null,
+      "revision": null
+    },
+    {
+      "id": "532850b5-aa29-4bf8-9696-fe80a7f57315",
+      "at": "2026-12-03T12:13:38.315Z",
+      "action": "approve",
+      "task": "M69-prompt-caching",
+      "human": "siva-rgb",
+      "reason": "Owner reviewed the M69 diff, the passing unit and regression gates, and the ADR-12 rerun (-11.2% cost); approved 2026-12-03",
       "revision": null
     }
   ],

@@ -42,6 +42,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--set", choices=SETS, default="all", dest="which",
                         help="the M15 tasks, the sandbox tasks, the delegation tasks, or all of them")
     parser.add_argument("--only", default=None, help="run one task by id, for a smoke run")
+    # FR-219 (M69): this SDK's arm marks its prompts for caching unless told not to (FR-218).
+    parser.add_argument("--no-cache-prompts", action="store_false", dest="cache_prompts",
+                        help="send this SDK's arm no cache markers, as before M69")
+    parser.add_argument("--baseline", default=str(HERE / "reports" / "adr12-comparison-2026-11-10.json"),
+                        help="an earlier report whose per-arm totals this one is compared with")
     arguments = parser.parse_args(argv)
     found = credentials("the live comparison")
     if found is None:
@@ -59,7 +64,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"the Claude Code CLI is not installed: run npm install --prefix {HERE.relative_to(REPO)}", file=sys.stderr)
         return 2
 
-    pricing, registry, client = gateway(GATEWAY_MODEL, PRICES, 200_000, base_url, api_key)
+    pricing, registry, client = gateway(GATEWAY_MODEL, PRICES, 200_000, base_url, api_key,
+                                        cache_prompts=arguments.cache_prompts)
 
     this_arm = ThisSdkArm(client_factory=client, model=GATEWAY_MODEL, model_registry=registry, budgets=True)
     claude_arm = ClaudeAgentSdkArm(cli_path=CLI, model=GATEWAY_MODEL, base_url=base_url, auth_token=api_key)
@@ -97,6 +103,7 @@ def main(argv: list[str] | None = None) -> int:
             pricing=pricing, reports_dir=pathlib.Path(arguments.reports_dir), workdir=pathlib.Path(workdir),
             gateway_model=GATEWAY_MODEL, sandbox_arms=sandbox_arms, sandbox_tasks=sandbox_tasks,
             image_digests=images, verifier=verifier, witness=witness, sweep=sweeping,
+            cache_prompts=arguments.cache_prompts, baseline=pathlib.Path(arguments.baseline),
         )
     passed = sum(1 for row in comparison.rows if row["passed"])
     print(f"{len(comparison.rows)} runs, {passed} checkers passed")
@@ -144,9 +151,10 @@ def credentials(purpose: str) -> tuple[str, str] | None:
     return base_url, api_key
 
 
-def gateway(model: str, prices: dict[str, str], window: int, base_url: str, api_key: str):
+def gateway(model: str, prices: dict[str, str], window: int, base_url: str, api_key: str, *,
+            cache_prompts: bool = True):
     """The pricing, a registry naming `model` with its context window and prices, and a client
-    factory for it through the gateway."""
+    factory for it through the gateway, marking prompts for caching unless told not to (FR-219)."""
     from agentsdk.providers import OpenAICompatibleModelClient
     from agentsdk.registry import ModelCapabilities, ModelEntry, ModelPricing, ModelRegistry
 
@@ -157,7 +165,7 @@ def gateway(model: str, prices: dict[str, str], window: int, base_url: str, api_
     ])
 
     def client():
-        return OpenAICompatibleModelClient(base_url=base_url, api_key=api_key, model=model)
+        return OpenAICompatibleModelClient(base_url=base_url, api_key=api_key, model=model, cache_prompts=cache_prompts)
 
     return pricing, registry, client
 

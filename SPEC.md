@@ -1974,7 +1974,10 @@ so its recording (FR-211) covers the final request shape.
   `RunResult` only gains `structured`. With markers on, only the marked contents' shape changes,
   and every response is read and recorded as before. Approved tests change only as follows: each
   request recorded in `tests/fixtures/nfr29_ungated_plan.json` gains `"strict_output": false`, the
-  `ModelRequest` field FR-217 adds, which is not sent.
+  `ModelRequest` field FR-217 adds, which is not sent; and the client helpers of
+  `tests/test_model_client.py` and `tests/test_honest_results.py` are constructed with
+  `cache_prompts=False`, so their byte-for-byte payload checks keep pinning M62's unmarked
+  payload (M69, owner approval 2026-12-03).
 - NFR-70: Phase 6's increment 3a adds no runtime dependency (NFR-6), no migration and no stored
   column; the one stored addition is FR-216's `output_contract` in a schema run's `RunStarted`
   payload. A marker carries nothing but the message content already sent. A text delta is never

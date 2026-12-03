@@ -373,6 +373,7 @@ Stated plainly, because an SDK that overstates itself costs you a week:
 | Retention and partitioning of stored rows (budgets are enforced: a plan's since M17 and M19, a plain run's since M48) | Phase 8 |
 | A second wire format (for example Anthropic's native Messages API) | Deferred by choice; the contract was checked against it |
 | Structured output is a parsed JSON document, not a typed object: `RunResult.structured` (M68) is set for a completed run with an `output_schema`, and `RunConfig(strict_output=True)` asks the provider to constrain its answer as well. A resume compares the schema by its JSON text with keys sorted, so a schema that is equal but written differently (`1` against `1.0`) is refused as a mismatch | Declared (M68) |
+| Prompt caching is on by default: `OpenAICompatibleModelClient` marks the system message and the last message with text `cache_control: ephemeral`, which Anthropic models need and other providers ignore. A provider that refuses the marker is sent the call again without it, and that client sends none again; `cache_prompts=False` sends none. A prompt under the model's minimum cacheable length is sent marked and simply not cached | Declared (M69) |
 
 ## Requirements
 
