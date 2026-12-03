@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-12-02T02:18:18.140Z"
+    "updated_at": "2026-12-03T01:35:25.504Z"
   },
   "policy": {
     "ponytail": "full",
@@ -25,7 +25,7 @@
   "lifecycle": {
     "phase": "build",
     "status": "active",
-    "active_task": "M63-answer-recording",
+    "active_task": "M69-prompt-caching",
     "blocker": null,
     "next_action": "Run the task pre-flight."
   },
@@ -34,8 +34,8 @@
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-12-02T02:18:17.478Z",
-      "source_hash": "155635bc7a97a6fe088be3d81140b22388065672013f750d0b4d662a8bf9a7f7",
+      "at": "2026-12-02T16:01:54.211Z",
+      "source_hash": "0a2c94605fb67678a61156b938cc47133307a71023f8dff3f0ede9a3a5ad1282",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -66,6 +66,9 @@
         "AC-122",
         "AC-123",
         "AC-124",
+        "AC-125",
+        "AC-126",
+        "AC-127",
         "AC-13",
         "AC-14",
         "AC-15",
@@ -291,7 +294,13 @@
         "FR-213",
         "FR-214",
         "FR-215",
+        "FR-216",
+        "FR-217",
+        "FR-218",
+        "FR-219",
         "FR-22",
+        "FR-220",
+        "FR-221",
         "FR-23",
         "FR-24",
         "FR-25",
@@ -441,20 +450,22 @@
         "NFR-66",
         "NFR-67",
         "NFR-68",
+        "NFR-69",
         "NFR-7",
+        "NFR-70",
         "NFR-8",
         "NFR-9"
       ]
     },
     "plan_check": {
-      "at": "2026-12-02T02:18:17.945Z",
-      "source_hash": "4edf764235dd4a597b06a3de04d51acf7ec7da5d7532a84952d4a455094e8ff8"
+      "at": "2026-12-02T16:01:55.141Z",
+      "source_hash": "f99c569639694dcdecd10a46e9c109cdc1cf0422063a20ed67bb98e68969b3e8"
     },
     "plan_approval": {
-      "human": "siva-rgb (owner)",
-      "reason": "Plan unchanged; re-approved after the M62 spec re-approval",
-      "at": "2026-12-02T02:18:18.140Z",
-      "source_hash": "4edf764235dd4a597b06a3de04d51acf7ec7da5d7532a84952d4a455094e8ff8"
+      "human": "siva-rgb",
+      "reason": "owner chose Fix it in M68 for the resume gap, and approved the FR-216, NFR-69 and NFR-70 amendment (2026-12-02)",
+      "at": "2026-12-02T16:01:55.564Z",
+      "source_hash": "f99c569639694dcdecd10a46e9c109cdc1cf0422063a20ed67bb98e68969b3e8"
     }
   },
   "artifacts": [
@@ -493,6 +504,9 @@
         "AC-122",
         "AC-123",
         "AC-124",
+        "AC-125",
+        "AC-126",
+        "AC-127",
         "AC-13",
         "AC-14",
         "AC-15",
@@ -718,7 +732,13 @@
         "FR-213",
         "FR-214",
         "FR-215",
+        "FR-216",
+        "FR-217",
+        "FR-218",
+        "FR-219",
         "FR-22",
+        "FR-220",
+        "FR-221",
         "FR-23",
         "FR-24",
         "FR-25",
@@ -868,16 +888,18 @@
         "NFR-66",
         "NFR-67",
         "NFR-68",
+        "NFR-69",
         "NFR-7",
+        "NFR-70",
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "155635bc7a97a6fe088be3d81140b22388065672013f750d0b4d662a8bf9a7f7",
+      "source_hash": "0a2c94605fb67678a61156b938cc47133307a71023f8dff3f0ede9a3a5ad1282",
       "approval": {
-        "human": "siva-rgb (owner)",
-        "reason": "Re-approved after M62: FR-209 usage clause (DECISION-dcb72137) and end clause (DECISION-7bf321c8) amended with the owner's approval",
-        "at": "2026-12-02T02:18:17.707Z",
-        "source_hash": "155635bc7a97a6fe088be3d81140b22388065672013f750d0b4d662a8bf9a7f7"
+        "human": "siva-rgb",
+        "reason": "owner chose Fix it in M68 for the resume gap, and approved the FR-216, NFR-69 and NFR-70 amendment (2026-12-02)",
+        "at": "2026-12-02T16:01:54.647Z",
+        "source_hash": "0a2c94605fb67678a61156b938cc47133307a71023f8dff3f0ede9a3a5ad1282"
       }
     }
   ],
@@ -3309,6 +3331,14 @@
       "status": "accepted",
       "source": "SPEC.md FR-209; M62 round 2 F3",
       "recorded_at": "2026-12-01T18:12:01.811Z"
+    },
+    {
+      "id": "DECISION-ad6d63c6",
+      "title": "Increment 3a before replay: structured output, caching, streaming",
+      "text": "Owner (2026-12-02): after M62, add M68 structured output, M69 prompt caching (on by default, refused markers retried without), M70 token streaming (side channel, opt-in) before replay M63-M67, which stay blocked until M70 completes. Lighter process: one review round per milestone; Docker gate only on M70 (P6-D41 to P6-D49).",
+      "status": "accepted",
+      "source": "owner, 2026-12-02 session",
+      "recorded_at": "2026-12-02T09:46:04.041Z"
     }
   ],
   "knowledge": [
@@ -4876,10 +4906,10 @@
           "mandatory": true,
           "status": "pass",
           "evidence": {
-            "human": "siva-rgb (owner)",
-            "reason": "Re-approved after M62: FR-209 usage clause (DECISION-dcb72137) and end clause (DECISION-7bf321c8) amended with the owner's approval",
-            "source_hash": "41dd713984fe9f0ee5812109e6e2627b36834298521fba111f9e14b6d0ff41e7",
-            "observed_at": "2026-12-02T02:18:17.707Z"
+            "human": "siva-rgb",
+            "reason": "owner chose Fix it in M68 for the resume gap, and approved the FR-216, NFR-69 and NFR-70 amendment (2026-12-02)",
+            "source_hash": "5f6facc9fcc551bcb388d94409888694f734591c22c40394617ad37c7d322204",
+            "observed_at": "2026-12-02T16:01:54.647Z"
           }
         }
       ],
@@ -4889,7 +4919,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-12-02T02:18:17.707Z"
+      "updated_at": "2026-12-02T16:01:54.647Z"
     },
     {
       "id": "M1-primitives",
@@ -9373,7 +9403,7 @@
     {
       "id": "M63-answer-recording",
       "outcome": "Every model call on Postgres records its request hash and the model's original answer with its ModelCalled, every call result its stage and call hash, every interruption its position, and the recording is shown sufficient for a re-run",
-      "state": "active",
+      "state": "blocked",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9417,17 +9447,17 @@
         }
       ],
       "next_action": "Run the task pre-flight.",
-      "blocker": null,
+      "blocker": "Waits for M68-M70 (P6-D41, owner 2026-12-02)",
       "notes": [],
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:08.195Z",
-      "updated_at": "2026-11-30T10:35:08.196Z"
+      "updated_at": "2026-12-02T09:45:40.398Z"
     },
     {
       "id": "M64-replay-model",
       "outcome": "A recorded run whose calls all ran is re-run in memory with recorded answers served and compared, budgets charged from the record, its end compared, nothing written and nothing live called (example 52)",
-      "state": "queued",
+      "state": "blocked",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9471,17 +9501,17 @@
         }
       ],
       "next_action": "Run the task pre-flight.",
-      "blocker": null,
+      "blocker": "Waits for M68-M70 (P6-D41, owner 2026-12-02)",
       "notes": [],
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:08.451Z",
-      "updated_at": "2026-11-30T10:35:08.452Z"
+      "updated_at": "2026-12-02T09:45:40.850Z"
     },
     {
       "id": "M65-replay-tools",
       "outcome": "A re-run's tool side: steps 1 to 5 run live and decide only the stage, call hashes and needs-approval compared, recorded decisions served without waiting, stored results always entering history",
-      "state": "queued",
+      "state": "blocked",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9524,17 +9554,17 @@
         }
       ],
       "next_action": "Run the task pre-flight.",
-      "blocker": null,
+      "blocker": "Waits for M68-M70 (P6-D41, owner 2026-12-02)",
       "notes": [],
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:08.723Z",
-      "updated_at": "2026-11-30T10:35:08.724Z"
+      "updated_at": "2026-12-02T09:45:41.338Z"
     },
     {
       "id": "M66-replay-recovered",
       "outcome": "Compacted, recovered, abandoned and delegating runs re-run as one continuous run: resets at each stored RunResumed, superseded answers skipped, the lost notice placed, children's spend charged",
-      "state": "queued",
+      "state": "blocked",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9576,17 +9606,17 @@
         }
       ],
       "next_action": "Run the task pre-flight.",
-      "blocker": null,
+      "blocker": "Waits for M68-M70 (P6-D41, owner 2026-12-02)",
       "notes": [],
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:08.993Z",
-      "updated_at": "2026-11-30T10:35:08.994Z"
+      "updated_at": "2026-12-02T09:45:41.896Z"
     },
     {
       "id": "M67-replay-contention",
       "outcome": "Runs of two tenancies killed, recovered and abandoned across processes are each rebuilt with no discrepancy and re-run with no divergence, each change diverging where it first reaches, nothing written, nothing live called, nothing crossed, Phase 6 increment 3 exit signal (example 53)",
-      "state": "queued",
+      "state": "blocked",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9631,12 +9661,176 @@
         }
       ],
       "next_action": "Run the task pre-flight.",
-      "blocker": null,
+      "blocker": "Waits for M68-M70 (P6-D41, owner 2026-12-02)",
       "notes": [],
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:09.250Z",
-      "updated_at": "2026-11-30T10:35:09.250Z"
+      "updated_at": "2026-12-02T09:45:42.500Z"
+    },
+    {
+      "id": "M68-structured-output",
+      "outcome": "A run with an output schema returns its parsed answer in RunResult.structured, and strict_output asks the provider to constrain its answer to the schema",
+      "state": "done",
+      "risk": "medium",
+      "owner": null,
+      "scope": [],
+      "dependencies": [],
+      "requirements": [
+        "FR-216",
+        "FR-217",
+        "AC-125",
+        "NFR-69",
+        "NFR-70"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_structured_output.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M68-structured-output-unit.json",
+            "source_hash": "c9700e199a6cba022c58a8e14f8fd825e16604d08ca9de3821447711d17ff0ef",
+            "hash": "f7419fc554695ac532d06d937add89d7bdf9738f40cd2479e9c080e89ba9b7be",
+            "observed_at": "2026-12-02T21:13:05.422Z"
+          }
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M68-structured-output-regression.json",
+            "source_hash": "c9700e199a6cba022c58a8e14f8fd825e16604d08ca9de3821447711d17ff0ef",
+            "hash": "cdfaa9f7c171b2d408271a71606917b45a42385215e8b024d014fcec63f33ca8",
+            "observed_at": "2026-12-03T00:03:43.691Z"
+          }
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb",
+            "reason": "owner approved 2026-12-03: Fable 5.2 review approved, nothing blocking; all 10 findings fixed with tests; gates pass on the final tree",
+            "source_hash": "c9700e199a6cba022c58a8e14f8fd825e16604d08ca9de3821447711d17ff0ef",
+            "observed_at": "2026-12-03T01:35:24.970Z"
+          }
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-12-02T09:45:53.914Z",
+      "updated_at": "2026-12-03T01:35:25.504Z"
+    },
+    {
+      "id": "M69-prompt-caching",
+      "outcome": "Every request carries cache markers by default, a provider that refuses them is sent the call again without them, and the comparison rerun measures the cost",
+      "state": "active",
+      "risk": "medium",
+      "owner": null,
+      "scope": [],
+      "dependencies": [
+        "M68-structured-output"
+      ],
+      "requirements": [
+        "FR-218",
+        "FR-219",
+        "AC-126",
+        "NFR-69",
+        "NFR-70"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_prompt_caching.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-12-02T09:45:54.382Z",
+      "updated_at": "2026-12-02T09:45:54.383Z"
+    },
+    {
+      "id": "M70-token-streaming",
+      "outcome": "A run with stream_text yields the model's text as it is written through RunHandle.text(), while every stored record of the run is as an unstreamed run's",
+      "state": "queued",
+      "risk": "medium",
+      "owner": null,
+      "scope": [],
+      "dependencies": [
+        "M69-prompt-caching"
+      ],
+      "requirements": [
+        "FR-220",
+        "FR-221",
+        "AC-127",
+        "NFR-69",
+        "NFR-70"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_streaming.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-12-02T09:45:54.855Z",
+      "updated_at": "2026-12-02T09:45:54.856Z"
     }
   ],
   "learning_proposals": [],
@@ -12025,6 +12219,33 @@
       "task": "M63-answer-recording",
       "human": "siva-rgb (owner)",
       "reason": "Requeued before re-approving SPEC.md after M62's FR-209 amendments (DECISION-dcb72137, DECISION-7bf321c8)",
+      "revision": null
+    },
+    {
+      "id": "5b2fa42f-eb72-4133-ade9-eee85b119bcd",
+      "at": "2026-12-02T09:45:39.845Z",
+      "action": "requeue",
+      "task": "M63-answer-recording",
+      "human": "siva-rgb (owner)",
+      "reason": "Requeued: M68-M70 (structured output, prompt caching, token streaming) come before replay (P6-D41, owner 2026-12-02)",
+      "revision": null
+    },
+    {
+      "id": "8c7b006b-7096-49b8-9ec6-e67d53051bce",
+      "at": "2026-12-02T16:01:53.526Z",
+      "action": "requeue",
+      "task": "M68-structured-output",
+      "human": null,
+      "reason": null,
+      "revision": null
+    },
+    {
+      "id": "1d64ff49-d039-4701-8956-d9db3ba63495",
+      "at": "2026-12-03T01:35:24.970Z",
+      "action": "approve",
+      "task": "M68-structured-output",
+      "human": "siva-rgb",
+      "reason": "owner approved 2026-12-03: Fable 5.2 review approved, nothing blocking; all 10 findings fixed with tests; gates pass on the final tree",
       "revision": null
     }
   ],

@@ -1772,6 +1772,96 @@ M64 builds the re-run's model side — refusals, answers served and compared, bu
   - nothing of one tenancy is rebuilt from the other, and nothing of one tenancy is re-run from the other.
   - **Checked against the store and each process's own output,** each check naming its subject with a witness independent of the property (KNOWLEDGE-1afcf6b2): ten times on `DockerProvider` before review, and on `FakeProvider` in the gates, under DECISION-a00773b0 and DECISION-a7d6a1f5.
 
+### Phase 6, increment 3a: structured output, prompt caching and token streaming (M68 to M70)
+
+The owner paused replay after M62 (2026-12-02) to close three gaps found by comparing the SDK
+with the Claude Agent SDK and the OpenAI Agents SDK, so that what both treat as basic is there and
+works with any provider that speaks the OpenAI-compatible format. Replay (M63 to M67) resumes after this increment,
+so its recording (FR-211) covers the final request shape.
+
+**What exists** (inventory of 2026-12-02, read from the code):
+- **Structured output is mostly built.** `RunConfig.output_schema` (FR-79) puts the schema in the
+  instructions (`context.py`, `_schema_instruction`), sends it as `response_format` `json_schema`
+  named `answer` (`openai_compatible.py`, `build_payload`), retries the call once without
+  `response_format` when the provider refuses it (`_send`), validates the final answer with
+  `jsonschema`, re-asks once, and then fails the run `output_contract_violation` (`loop.py`, FR-71).
+  Missing: the caller receives only the text (`RunResult.output`) and must parse it again; the
+  schema is sent without `strict`, so no provider constrains its decoding to it; and
+  `ModelResponse.structured_output` exists but is never set.
+- **Caching is half built.** `Usage` carries `cache_read_tokens` and `cache_write_tokens`, read
+  from every form the gateway reports (FR-29), and `ModelPricing` prices both classes (FR-30).
+  Missing: no request carries a cache marker. In the comparison of 2026-11-10 (same model, same
+  gateway, 42 tasks, 3 repetitions), the Claude arm read 4,572,149 of its 5,126,264 prompt tokens
+  from cache, and this SDK read none of its 1,939,566. It used 61% fewer tokens and cost 46% more
+  ($2.40 against $1.64).
+- **No token streaming.** `_post` sends with httpx's `stream=True` only to read the status before
+  the body, then reads the whole body; nothing reaches the caller before a model call ends.
+  `RunHandle.events()` (FR-48) streams `RunEvent`s, which are numbered and stored, not text.
+
+| Decision | Choice |
+|---|---|
+| P6-D41 Order | M68 and M69 come before M63. Cache markers exist only in the wire payload and never enter `ModelRequest`, so they never enter FR-211's request hash; `strict` does enter the request, so the hash covers it. |
+| P6-D42 Structured result | `RunResult.structured` holds the parsed JSON document, not a typed object: no Pydantic or other model library (NFR-6). A caller still passes a JSON Schema as a mapping. |
+| P6-D43 Strict | Opt-in, `RunConfig.strict_output`, default `False`. A strict schema must fit the provider's subset (OpenAI: every property required, `additionalProperties: false`); turning it on by default would turn schemas that work today into refusals. The SDK never rewrites a caller's schema. |
+| P6-D44 Cache markers | On by default on the client, `OpenAICompatibleModelClient(cache_prompts=True)`, so no caller needs to know how a provider caches (owner, 2026-12-02: provider-agnostic). Anthropic models, direct, on Bedrock or through LiteLLM, cache only a prefix that is marked; OpenAI and others cache automatically and ignore or refuse the field. A refusal is handled as a refused `response_format` is: the call is made once more without markers, and that client sends none again. `cache_prompts=False` sends none. The marker is the client's because it is a property of the wire, not of the run. |
+| P6-D45 Breakpoints | Two of the four Anthropic allows: the system message, which caches the tools and instructions before it, and the last wire message that holds text, which caches the history so the next turn reads it. Type `ephemeral`, the provider's default lifetime. |
+| P6-D46 Proof | The ADR-12 comparison is run again with markers on, both arms, as on 2026-11-10. It measures; it sets no cost target. |
+| P6-D47 Streaming | A side channel. The client streams the wire and assembles the same `ModelResponse` it returns today, so the loop, hooks, events, stored rows, recovery and FR-211's recording see a streamed call exactly as an unstreamed one. Text pieces go only to the run's live `RunHandle`, never to a store, a sink or telemetry. Only assistant text is streamed, not tool-call arguments. |
+| P6-D48 Opt-in streaming | `RunConfig.stream_text`, default `False`: a run that nobody watches sends what it sends today. The loop hands the client a callback through a context variable set around its own turn calls, so `ModelClient.send` keeps its signature and every existing client, fake or real, works unchanged; a compaction's call and a child's calls stream nothing. |
+| P6-D49 Process | Lighter (owner, 2026-12-02): one review round per milestone; unit and regression gates for M68 and M69; M70 adds the Docker gate, since it is the increment's exit and touches the loop around cancellation. |
+
+- FR-216: **The structured result** (M68, P6-D42). `RunResult` gains `structured`, default `None`.
+  For a run whose config sets `output_schema` and that ends `completed`, it is the JSON document
+  `output` parses to, which FR-71 has already validated; otherwise `None`, a run with no schema
+  and a run that ends any other way included. Every path that returns a `RunResult` sets it:
+  `run`, a handle's result, `resume` and recovery. It is derived from `output` and is not stored.
+  A run whose config sets `output_schema` records in its `RunStarted` payload an `output_contract`:
+  the SHA-256 of the schema as canonical JSON (keys sorted) and its `strict_output`. `resume`
+  refuses `mismatch: output_schema` when the resuming config's contract differs from the one
+  recorded, a schema added or dropped included; a run started before M68 recorded none, so it
+  resumes only without a schema (owner decision, 2026-12-02).
+- FR-217: **Strict output** (M68, P6-D43). `RunConfig.strict_output`, a `bool`, default `False`,
+  refused at construction by field name as FR-79 refuses `output_schema`: a value that is not a
+  `bool`, and `True` with no `output_schema`. It is carried on `ModelRequest` beside
+  `output_schema`. When it is `True`, the `json_schema` that `build_payload` sends carries
+  `"strict": true`. A provider that refuses it is handled as a refused `response_format` is
+  today: the call is made once more without `response_format`, and the instructions and FR-71's
+  re-ask still govern.
+- FR-218: **Cache markers** (M69, P6-D44, P6-D45). `OpenAICompatibleModelClient` gains
+  `cache_prompts`, a keyword-only `bool`, default `True`, refused when not a `bool`. When it is
+  `True`, `build_payload` writes the system message's content, and the content of the last wire
+  message whose content is a non-empty string, as a list of one text part carrying
+  `"cache_control": {"type": "ephemeral"}`. Nothing else changes: `ModelRequest`, hooks, stored
+  messages, events, usage parsing and pricing are as before, and the cache tokens a response
+  reports are costed by FR-30's classes. A prompt shorter than the model's minimum cacheable
+  length is sent marked and is simply not cached. A 4xx whose text names `cache_control` is a
+  refusal: the call is made once more without markers, inside the same `send`, and the client
+  sends no marker again. A refusal is never a failed run.
+- FR-219: **The measurement** (M69, P6-D46). The ADR-12 harness takes the client option, and
+  `evals/adr12/reports/adr12-comparison-<date>.json` and `.md` record a run of all 42 tasks, 3
+  repetitions, both arms, with markers on in this SDK's arm. The report adds each arm's total
+  cache-read and cache-write tokens, and compares its totals with those of 2026-11-10.
+- FR-220: **Text deltas** (M70, P6-D47, P6-D48). `RunConfig.stream_text`, a `bool`, default
+  `False`, refused at construction when not a `bool`. `RunHandle.text()` returns an async
+  iterator of `TextDelta`, a public frozen type with `turn` (the loop's turn number), `attempt`
+  (1 and up: a call the client retries starts again at the next attempt) and `text` (a non-empty
+  `str`). Like `events()`, it yields every delta from the run's first, whenever it is called, then
+  each new one, and ends when the run ends; cancelling it does not cancel the run. A run with
+  `stream_text` off, a run driven by `Runner.run`, and a run whose client does not stream yield
+  none. Deltas are what the model sent, before the `after_model` hook; the turn's answer is what
+  `RunResult`, `ModelCalled` and the stored messages hold. A cancelled or failed call's deltas are
+  not an answer.
+- FR-221: **The streamed wire** (M70). While the context variable holds a callback,
+  `OpenAICompatibleModelClient` sends `"stream": true` and `"stream_options": {"include_usage":
+  true}`, reads the server-sent events, calls the callback with each piece of `delta.content`,
+  and assembles from the chunks the body `_parse` reads today: the content, each tool call by
+  `index` (id, name and arguments joined), the finish reason, the usage chunk and the response
+  id. Every error class is as for an unstreamed call (FR-33), a stream cut before its end is
+  `ModelProviderUnavailable`, and a malformed chunk is a `ModelError`. A 4xx whose text names
+  `stream` is a refusal: the call is made once more unstreamed, the client never streams again,
+  and the whole content reaches the callback as one delta. With no callback, the client sends
+  what it sends today.
+
 ## Non-functional requirements
 
 - NFR-1: Provider-agnostic. Switching between `openai.*`, `bedrock.*`, `azure.*`, and `vertex_ai.*` models is a configuration change only — no SDK source file changes, no new adapter.
@@ -1879,6 +1969,17 @@ M64 builds the re-run's model side — refusals, answers served and compared, bu
 - NFR-66: A rebuild and a re-run never write and never act. `reconstruct` and `check` read only, in a read-only transaction; `replay` writes to no store, exports no telemetry, and calls no model, tool, MCP server, workspace provider or child run. Each is shown by stand-ins that count their uses, zero after every re-run, with a control run that makes each count rise, and by every table's row count unchanged.
 - NFR-67: Replay never crosses tenancy (NFR-58). `reconstruct` and `replay` are each confined to the caller's tenant and project, and a refusal never names another tenancy's run.
 - NFR-68: Phase 6's third increment adds no runtime dependency (NFR-6). Hashes use the standard library's `hashlib`. Migration `0034` only adds a table and nullable columns. A `Runner` of the previous version writes no `model_answers` row and no `stage`, so runs it drives are refused `not recorded` by a re-run, declared.
+- NFR-69: A run whose config sets neither `strict_output` nor `stream_text`, on a client
+  constructed with `cache_prompts=False`, sends the same request bytes and behaves as before M68;
+  `RunResult` only gains `structured`. With markers on, only the marked contents' shape changes,
+  and every response is read and recorded as before. Approved tests change only as follows: each
+  request recorded in `tests/fixtures/nfr29_ungated_plan.json` gains `"strict_output": false`, the
+  `ModelRequest` field FR-217 adds, which is not sent.
+- NFR-70: Phase 6's increment 3a adds no runtime dependency (NFR-6), no migration and no stored
+  column; the one stored addition is FR-216's `output_contract` in a schema run's `RunStarted`
+  payload. A marker carries nothing but the message content already sent. A text delta is never
+  stored, written to an event sink or exported, and never carries a credential (FR-33's scrub
+  applies to each piece before the callback sees it).
 
 ## Constraints
 
@@ -1911,13 +2012,13 @@ M64 builds the re-run's model side — refusals, answers served and compared, bu
 - M15 measures; it builds no general-agent capability. A general-agent preset and a model-driven autonomous mode alongside the DAG are Phase 5A (owner, 2026-09-14): the preset is its first increment, above; the autonomous mode its second.
 - Phase 5A's first increment has no delegation tool and no autonomous mode (increment 2, P5A-D3), no host file tool, `fetch_url`, web search or MCP server in the preset's profile (P5A-D6), no skills or instruction bundles, no resuming a preset's run, and no delegation task in the comparison (P5A-D12); the Claude arm's image is never pulled or built in a gate.
 - Phase 5A's second increment delegates one level only: a child has no delegation tool and returns text, not files (P5A-D16, P5A-D17). There are no loop nodes and no change to orchestrated plans (P5A-D3). A child's reservation is a fixed share of its parent's remainder, never a sum the model chooses (P5A-D15). Resuming a delegating run is Phase 6.
-- No streaming of model tokens. `RunHandle` (M12) streams runtime events, not tokens.
-- No structured-output enforcement beyond the unused schema slot.
+- Token streaming (FR-220, FR-221) streams assistant text only: no tool-call arguments, no reasoning text, no deltas of a compaction or a child, and none stored or replayed.
+- Structured output (FR-216, FR-217) returns no typed object and never rewrites a caller's schema to fit a provider's strict subset.
 - None of the three Stage 2 products is built or started.
 - M8 adds no SDK capability. Examples that reach toward later phases (MCP, delegation) bridge or record by hand and say that they do.
 - M9 measures and records cost; it enforces no budget. ADR-06's ceilings and reservations are Phase 2.
 - M9 changes only the `max_tokens` and `content_filter` stop reasons. An unrecognised stop reason still ends the run as it does today.
-- M9 sends no prompt-cache markers and returns no thinking blocks (Phase 0/1 native Anthropic adapter).
+- M9 returns no thinking blocks (a native Anthropic adapter). Cache markers are M69's and opt-in (FR-218): no placement chosen per model, no lifetime but `ephemeral`, at most two breakpoints.
 - M10 adds no write or edit tools (Phase 4), no shell or code execution (Phase 5), and no bundled search provider.
 - M10 adds no visibility filtering. Under DECISION-ca1ad3e0, registered built-in tools are offered to every agent even when they are not in its profile; the profile gates execution only. Recorded, unchanged.
 
@@ -2383,6 +2484,30 @@ found the defects, turned into assertions.
   40. the tenancy predicate on re-running.
 
   Each time, the check that the removed subject guards fails. Each comparison removed has its own changed run, asserted at its exact turn and subject, and each rule removed its own altered fact.
+
+### Phase 6, increment 3a
+
+- AC-125: FR-216 and FR-217, offline with `FakeProvider`: a completed run with a schema has
+  `structured` equal to its parsed `output`; a run with no schema, a run failed
+  `output_contract_violation`, and a cancelled run have `None`; each path that returns a
+  `RunResult` is covered. `strict_output` puts `"strict": true` in the payload, a refused strict
+  schema is retried without `response_format` and still validated, and each invalid
+  `strict_output` is refused by field name. Live, on the gateway's model: a schema run with
+  `strict_output` ends `completed` with `structured` set.
+- AC-126: FR-218 and FR-219: offline, a client with `cache_prompts` marks exactly the system
+  message and the last message with text, and a client without it builds a payload equal, byte
+  for byte, to that of M62's code for the same request. Live, on the gateway's model: a run of
+  three turns whose prefix exceeds the model's minimum reports `cache_read_tokens` above 0 from
+  its second call, and its cost uses the cache prices; and a request refused for its marker is
+  sent again without one and the run completes. The comparison report of FR-219 exists.
+- AC-127: FR-220 and FR-221, offline with an HTTP transport replaying recorded server-sent
+  events: a streamed text answer and a streamed parallel tool-call answer each produce the same
+  `ModelResponse` as their unstreamed bodies; the deltas joined equal the content; a retried call
+  shows a new `attempt`; a cut stream, a malformed chunk and a refused `stream` each behave as
+  FR-221 says; cancelling a run mid-stream ends its `text()` iterator and leaves the run
+  `cancelled` as today; a run without `stream_text` streams nothing and sends no `stream` field.
+  Live, on the gateway's model: a run with `stream_text` yields more than one delta, their join
+  equals `RunResult.output`, and its usage and cost equal an unstreamed run's accounting.
 
 ## Risks
 

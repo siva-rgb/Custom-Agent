@@ -141,6 +141,7 @@ class AgentLoop:
         cost_of: Callable[[ModelRequest, Usage], Decimal | None] | None = None,
         budget: Any | None = None,
         output_schema: dict[str, Any] | None = None,
+        strict_output: bool = False,
         briefed_inputs: tuple[tuple[str, Any], ...] = (),
         meter: RunMeter | None = None,
         tool_slot: Callable[[str], Any] | None = None,
@@ -188,6 +189,7 @@ class AgentLoop:
         self._cost_of = cost_of
         self._budget = budget
         self._output_schema = output_schema
+        self._strict_output = strict_output
         self._briefed_inputs = briefed_inputs
         # The Runner's meter, so the account survives an exception that leaves
         # this loop before it can return an outcome.
@@ -362,6 +364,7 @@ class AgentLoop:
                 instructions=instructions,
                 model_settings=model_settings,
                 output_schema=self._output_schema,
+                strict_output=self._strict_output,
                 briefed_inputs=self._briefed_inputs,
                 summaries=compactor.summaries() if compactor is not None else (),
             )

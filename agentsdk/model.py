@@ -118,6 +118,8 @@ class ModelRequest:
     # Always None in Phase 0. The slot exists so AgentLoop and every adapter
     # keep their signature when Phase 2 starts populating it (FR-16).
     output_schema: dict[str, Any] | None = None
+    # FR-217 (M68): ask the provider to constrain its answer to output_schema.
+    strict_output: bool = False
     model_settings: dict[str, Any] = field(default_factory=dict)
     provider_state: dict[str, Any] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)

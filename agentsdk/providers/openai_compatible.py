@@ -298,15 +298,17 @@ class OpenAICompatibleModelClient:
             # A provider that does not take response_format says so with a 4xx. The
             # schema is in the instructions too, so the call is worth making once more
             # without the parameter rather than failing the node (FR-71, NFR-1).
-            if "response_format" not in payload or not self._refused_response_format(exc):
+            if "response_format" not in payload or not self._refused_response_format(
+                    exc, strict=bool(payload["response_format"].get("json_schema", {}).get("strict"))):
                 raise
             payload = {key: value for key, value in payload.items() if key != "response_format"}
             return await self._send_payload(payload)
 
     @staticmethod
-    def _refused_response_format(exc: ModelError) -> bool:
+    def _refused_response_format(exc: ModelError, *, strict: bool = False) -> bool:
+        # FR-217: a strict request may be refused naming only `strict`, handled the same way.
         text = str(exc).lower()
-        return "response_format" in text or "json_schema" in text
+        return "response_format" in text or "json_schema" in text or (strict and "strict" in text)
 
     async def _send_payload(self, payload: dict[str, Any]) -> ModelResponse:
         url = urljoin(self._base_url, "v1/chat/completions")
@@ -458,10 +460,10 @@ class OpenAICompatibleModelClient:
             # in the instructions. A provider that refuses the parameter is retried
             # once without it (see _send), so the schema still governs through the
             # instructions and the re-ask.
-            payload["response_format"] = {
-                "type": "json_schema",
-                "json_schema": {"name": "answer", "schema": dict(request.output_schema)},
-            }
+            json_schema: dict[str, Any] = {"name": "answer", "schema": dict(request.output_schema)}
+            if request.strict_output:  # FR-217: refused like any response_format, above
+                json_schema["strict"] = True
+            payload["response_format"] = {"type": "json_schema", "json_schema": json_schema}
         return payload
 
     # --- translation: provider -> canonical ---------------------------------

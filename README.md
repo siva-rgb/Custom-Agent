@@ -372,7 +372,7 @@ Stated plainly, because an SDK that overstates itself costs you a week:
 | Context compaction for a run without a `ContextPolicy`: a plain run still sends its full history every turn. A run carrying one, as every orchestrated run does since M20, compacts at 0.75 of its context window | Opt in with `RunConfig.context_policy` |
 | Retention and partitioning of stored rows (budgets are enforced: a plan's since M17 and M19, a plain run's since M48) | Phase 8 |
 | A second wire format (for example Anthropic's native Messages API) | Deferred by choice; the contract was checked against it |
-| Enforcing structured output | Phase 2. The slot exists and is unused |
+| Structured output is a parsed JSON document, not a typed object: `RunResult.structured` (M68) is set for a completed run with an `output_schema`, and `RunConfig(strict_output=True)` asks the provider to constrain its answer as well. A resume compares the schema by its JSON text with keys sorted, so a schema that is equal but written differently (`1` against `1.0`) is refused as a mismatch | Declared (M68) |
 
 ## Requirements
 

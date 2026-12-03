@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import math
 import time
 from datetime import datetime
@@ -315,14 +317,18 @@ class RunConfig:
     # lease as a plan's single child runs on its own (DECISION-6a07dbc6). Refused beside a
     # budget_lease and on a run the SubagentPool placed.
     budget: BudgetPolicy | None = None
-    # FR-70 to FR-72 (M18): how deep this run sits under its top-level parent, and
-    # the schema its answer must match. Both are set by the SubagentPool when it
-    # spawns a child, never by application code, as budget_lease is
-    # (DECISION-35f4c3f4). None for a run the pool did not place: every top-level
-    # run, the orchestrator's depth 0 (P2-D21), and an FR-21 child built by
+    # FR-70 to FR-72 (M18): how deep this run sits under its top-level parent. Set by
+    # the SubagentPool when it spawns a child, never by application code, as
+    # budget_lease is (DECISION-35f4c3f4). None for a run the pool did not place: every
+    # top-level run, the orchestrator's depth 0 (P2-D21), and an FR-21 child built by
     # application code (M18a).
     depth: int | None = None
+    # The schema the run's answer must match (FR-71): set by the pool for a child, and
+    # by application code for any run since M68 (FR-216).
     output_schema: dict[str, Any] | None = None
+    # FR-217 (M68): ask the provider to constrain its answer to output_schema. Opt-in,
+    # since a strict schema must fit the provider's subset (P6-D43).
+    strict_output: bool = False
     # FR-83 (M18a): each input the child was briefed with, as its uri and its
     # provenance, for the request's provenance manifest. Set by the pool.
     briefed_inputs: tuple[tuple[str, ContentProvenance], ...] = ()
@@ -403,6 +409,10 @@ class RunConfig:
                     f"output_schema must be a mapping or None, got {type(self.output_schema).__name__}"
                 )
             object.__setattr__(self, "output_schema", dict(self.output_schema))
+        if type(self.strict_output) is not bool:
+            raise ValueError(f"strict_output must be a bool, got {type(self.strict_output).__name__}")
+        if self.strict_output and self.output_schema is None:
+            raise ValueError("strict_output requires an output_schema")
         if not isinstance(self.briefed_inputs, (list, tuple)) or not all(
             isinstance(entry, tuple) and len(entry) == 2 and type(entry[0]) is str and entry[0]
             and isinstance(entry[1], ContentProvenance)
@@ -460,6 +470,9 @@ class RunResult:
     # the prices in the Runner's ModelRegistry. None when that cannot be known
     # -- a model with no price, or a call nothing could price -- never 0.
     cost_usd: Decimal | None = None
+    # FR-216 (M68): the JSON document a completed run's output parses to, when its config
+    # set an output_schema (FR-71 has validated it); None otherwise. Not stored.
+    structured: Any = None
 
     @property
     def succeeded(self) -> bool:
@@ -495,6 +508,30 @@ class _OpenedRun:
     provider_name: str | None = None
     # FR-197 (M57): for a resumed run, what its resume rebuilt (_Resumed); None for a new run.
     resume: Any = None
+
+
+def _structured(has_schema: bool, status: RunStatus, output: str | None) -> Any:
+    """FR-216: the parsed answer of a completed run that had an output schema, else None. Whether it had
+    one is the run's own: a run finished from its stored event says so by its recorded contract."""
+    if not has_schema or status is not RunStatus.COMPLETED or output is None:
+        return None
+    try:
+        return json.loads(output)
+    except ValueError:  # a stored answer that is not JSON: unknown, never a raise
+        return None
+
+
+def _output_contract(config: RunConfig) -> dict[str, Any] | None:
+    """FR-216 (M68): what a resume must match -- the schema's hash and the strict flag, None without one."""
+    if config.output_schema is None:
+        return None
+    try:
+        canonical = json.dumps(config.output_schema, sort_keys=True, separators=(",", ":"))
+    except (TypeError, ValueError):
+        # A schema JSON cannot write fails at its first model call, after RunStarted, as before M68
+        # (NFR-69); its contract records no hash rather than raising here.
+        return {"schema_hash": None, "strict": config.strict_output}
+    return {"schema_hash": hashlib.sha256(canonical.encode("utf-8")).hexdigest(), "strict": config.strict_output}
 
 
 def _run_timing(control: RunControl) -> dict[str, Any]:
@@ -1273,7 +1310,9 @@ class Runner:
                 raise RunNotResumable("claimed")
             status, reason, output = ended
             result = RunResult(status=RunStatus(status), output=output, events=(), usage=usage, run_id=run_id,
-                               error=reason, cost_usd=None)
+                               error=reason, cost_usd=None,
+                               structured=_structured(state["output_contract"] is not None, RunStatus(status),
+                                                      output))
             control = RunControl()
             control.loop = asyncio.get_running_loop()
             handle = RunHandle(run_id, control, opened.meter, runner=self,
@@ -1418,7 +1457,8 @@ class Runner:
             # FR-205 (M60 review A1): finished from its stored terminal event, with its stored status.
             status, error, output = stored
             return RunResult(status=RunStatus(status), output=output, events=(), usage=usage, run_id=run_id,
-                             error=error, cost_usd=None)
+                             error=error, cost_usd=None,
+                             structured=_structured(state["output_contract"] is not None, RunStatus(status), output))
         return RunResult(status=RunStatus.CANCELLED, output=None, events=tuple(events), usage=usage, run_id=run_id,
                          error=reason or "abandoned", cost_usd=None)
 
@@ -1469,6 +1509,9 @@ class Runner:
         principal = None if config.principal_context is None else config.principal_context.to_json()
         if plain(principal) != plain(state["principal_context"]):
             return "principal_context"
+        # FR-216 (M68): a run started before M68 recorded none, so a resume with a schema is refused.
+        if _output_contract(config) != state["output_contract"]:
+            return "output_schema"
         return None
 
     def _rebuilt(self, run_id: str, config: RunConfig, opened: _OpenedRun, previous_owner: str | None,
@@ -2055,6 +2098,8 @@ class Runner:
                     "principal_context": (
                         config.principal_context.to_json() if config.principal_context else None
                     ),
+                    # FR-216 (M68): only with a schema, so every other run's event is unchanged.
+                    **({"output_contract": _output_contract(config)} if config.output_schema is not None else {}),
                 },
             )
 
@@ -2154,6 +2199,7 @@ class Runner:
             cost_of=cost_of,
             budget=config.budget_lease,
             output_schema=config.output_schema,
+            strict_output=config.strict_output,
             briefed_inputs=config.briefed_inputs,
             meter=meter,
             tool_slot=RunSlots(limits).slot,
@@ -2237,6 +2283,7 @@ class Runner:
             run_id=run_id,
             error=error,
             cost_usd=meter.cost_usd,
+            structured=_structured(config.output_schema is not None, status, outcome.output),
         )
 
     def _history_for(self, scope: RunScope) -> list[Any]:

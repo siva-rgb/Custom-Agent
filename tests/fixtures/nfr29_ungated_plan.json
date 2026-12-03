@@ -130,6 +130,7 @@
    },
    "output_schema": null,
    "provider_state": null,
+   "strict_output": false,
    "tools": [
     {
      "function": {
@@ -376,6 +377,7 @@
    },
    "output_schema": null,
    "provider_state": null,
+   "strict_output": false,
    "tools": [
     {
      "function": {
@@ -564,6 +566,7 @@
    },
    "output_schema": null,
    "provider_state": null,
+   "strict_output": false,
    "tools": []
   },
   {
@@ -592,6 +595,7 @@
    },
    "output_schema": null,
    "provider_state": null,
+   "strict_output": false,
    "tools": []
   }
  ]

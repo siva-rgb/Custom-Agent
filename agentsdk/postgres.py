@@ -1231,7 +1231,10 @@ class PostgresRunStore:
                 f" r.max_turns, r.principal_context,"
                 f" EXISTS (SELECT 1 FROM plan_versions p WHERE p.run_id = r.run_id),"
                 f" EXISTS (SELECT 1 FROM paused_turns t WHERE t.run_id = r.run_id AND t.paused),"
-                f" r.lease_expires_at IS NULL, {_LAST_STEP_COLUMNS}, {fields}"
+                f" r.lease_expires_at IS NULL, {_LAST_STEP_COLUMNS}, {fields},"
+                # FR-216 (M68): the answer contract the run started with, None before M68 or without one.
+                f" (SELECT e.payload -> 'output_contract' FROM run_events e"
+                f" WHERE e.run_id = r.run_id AND e.event_type = 'RunStarted' LIMIT 1)"
                 f" FROM runs r LEFT JOIN execution_manifests m ON m.run_id = r.run_id{_LAST_STEP_JOINS}"
                 f" WHERE r.run_id = %s AND r.tenant_id = %s AND r.project_id = %s",
                 (run_id, tenant_id, project_id)).fetchone()
@@ -1242,8 +1245,8 @@ class PostgresRunStore:
         last = _last_step(row[9:15])
         return {"status": status, "parent_run_id": parent, "owner": owner, "lease_live": live,
                 "max_turns": max_turns, "principal_context": principal, "plan": plan, "paused": paused,
-                "no_lease": unleased, "last": last, "ended": ended,
-                "manifest": dict(zip(self.RESUME_COMPARED, row[15:]))}
+                "no_lease": unleased, "last": last, "ended": ended, "output_contract": row[-1],
+                "manifest": dict(zip(self.RESUME_COMPARED, row[15:-1]))}
 
     def recoverable(self, tenant_id: str, project_id: str, limit: int) -> list[dict[str, Any]]:
         """FR-205 (M60): the tenancy's top-level `running` runs whose lease lapsed by the database's

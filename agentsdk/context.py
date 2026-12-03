@@ -68,6 +68,7 @@ class ContextAssembler:
         model_settings: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
         output_schema: dict[str, Any] | None = None,
+        strict_output: bool = False,
         briefed_inputs: tuple[tuple[str, ContentProvenance], ...] = (),
         summaries: tuple[tuple[str, ContentProvenance], ...] = (),
     ) -> ModelRequest:
@@ -92,6 +93,7 @@ class ContextAssembler:
             # None until a node asks for structured output (FR-71, M18): the slot
             # existed from Phase 0 so this call site did not have to change.
             output_schema=output_schema,
+            strict_output=strict_output,
             model_settings=dict(model_settings or {}),
             metadata=request_metadata,
         )

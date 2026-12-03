@@ -1,0 +1,22 @@
+{
+  "task": "M68-structured-output",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_structured_output.py -q -p no:cacheprovider",
+  "started_at": "2026-12-02T21:12:57.983Z",
+  "observed_at": "2026-12-02T21:13:05.422Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": ".............................                                            [100%]\r\n29 passed in 6.66s\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "d35abff2a3bd55703934df849ca3c56ce68e0f4e",
+    "dirty": true
+  },
+  "source_hash": "c9700e199a6cba022c58a8e14f8fd825e16604d08ca9de3821447711d17ff0ef",
+  "environment": {
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "f7419fc554695ac532d06d937add89d7bdf9738f40cd2479e9c080e89ba9b7be"
+}
