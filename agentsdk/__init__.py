@@ -9,7 +9,7 @@ from .api import AgentSpec, RecoverableRun, RunConfig, Runner, RunResult, RunSta
 from .artifacts import ArtifactRef, ArtifactStore, InMemoryArtifactStore
 from .budget import BudgetAllocation, BudgetAmount, BudgetGovernor, BudgetLease, BudgetPolicy
 from .handle import RunHandle, RunState
-from .model import ReasoningEffort
+from .model import ReasoningEffort, TextDelta
 from .persistence import Persistence
 from .plan import (
     AcceptanceCriterion,
@@ -114,6 +114,8 @@ __all__ = [
     # that way needs them, so they belong beside Runner.
     "RunHandle",
     "RunState",
+    # What RunHandle.text() yields (FR-220).
+    "TextDelta",
     # A field of AgentSpec and RunConfig (FR-28), so it belongs beside them.
     "ReasoningEffort",
     # An argument of Runner and a field of RunConfig (FR-43), for the same reason.

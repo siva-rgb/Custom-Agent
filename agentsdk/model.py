@@ -13,6 +13,8 @@ the convenience of a fourth role.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
 from enum import Enum
 from typing import Any, Protocol, runtime_checkable
@@ -159,3 +161,20 @@ class ModelResponse:
 @runtime_checkable
 class ModelClient(Protocol):
     async def send(self, request: ModelRequest) -> ModelResponse: ...
+
+
+@dataclass(frozen=True)
+class TextDelta:
+    """FR-220 (M70): a piece of a turn's answer as the model wrote it, yielded by
+    `RunHandle.text()` for a run with `stream_text`. `attempt` counts the client's HTTP calls
+    for the turn, from 1, so a retried or re-sent call's pieces start a new attempt. Never
+    stored: the turn's answer is what `RunResult`, `ModelCalled` and the stored messages hold."""
+
+    turn: int
+    attempt: int
+    text: str
+
+
+# FR-220, P6-D48: set by the loop around its own turn calls only, so `send` keeps its
+# signature. A client that streams calls it with (attempt, text) for each piece.
+TEXT_DELTAS: ContextVar[Callable[[int, str], None] | None] = ContextVar("agentsdk_text_deltas", default=None)

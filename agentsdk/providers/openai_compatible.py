@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin
@@ -28,7 +30,7 @@ from ..errors import (
     ModelRateLimited,
     ModelTimeout,
 )
-from ..model import ModelRequest, ModelResponse, StopReason, Usage, token_count
+from ..model import TEXT_DELTAS, ModelRequest, ModelResponse, StopReason, Usage, token_count
 from ..primitives import Message, Role, ToolCall
 
 _STOP_REASONS = {
@@ -74,6 +76,7 @@ class OpenAICompatibleModelClient:
         # FR-218 (M69): mark the prompt's prefix for providers that cache only what is marked;
         # turned off for good by the first refusal (see _send).
         self._cache_prompts = cache_prompts
+        self._streams = True  # FR-221 (M70): until a provider refuses `stream` (see _streamed)
         self._base_url = base_url if base_url.endswith("/") else base_url + "/"
         self._api_key = api_key if isinstance(api_key, Secret) else Secret(api_key)
         self._model = model
@@ -298,19 +301,21 @@ class OpenAICompatibleModelClient:
 
     async def _send(self, request: ModelRequest) -> ModelResponse:
         marked = self._cache_prompts
+        callback = TEXT_DELTAS.get()  # FR-221: set by the loop around a turn call of a streaming run
+        deltas = None if callback is None else _Deltas(callback)
         try:
-            return await self._send_built(self.build_payload(request))
+            return await self._send_built(self.build_payload(request), deltas)
         except ModelError as exc:
             # FR-218: a 4xx naming the marker is a refusal, not a failure. The call is made once more
             # without markers, and this client sends none again.
             if not (marked and type(exc) is ModelError and "cache_control" in str(exc).lower()):
                 raise
             self._cache_prompts = False
-            return await self._send_built(self.build_payload(request))
+            return await self._send_built(self.build_payload(request), deltas)
 
-    async def _send_built(self, payload: dict[str, Any]) -> ModelResponse:
+    async def _send_built(self, payload: dict[str, Any], deltas: _Deltas | None = None) -> ModelResponse:
         try:
-            return await self._send_payload(payload)
+            return await self._send_payload(payload, deltas)
         except ModelError as exc:
             # A provider that does not take response_format says so with a 4xx. The
             # schema is in the instructions too, so the call is worth making once more
@@ -319,7 +324,7 @@ class OpenAICompatibleModelClient:
                     exc, strict=bool(payload["response_format"].get("json_schema", {}).get("strict"))):
                 raise
             payload = {key: value for key, value in payload.items() if key != "response_format"}
-            return await self._send_payload(payload)
+            return await self._send_payload(payload, deltas)
 
     @staticmethod
     def _refused_response_format(exc: ModelError, *, strict: bool = False) -> bool:
@@ -327,12 +332,14 @@ class OpenAICompatibleModelClient:
         text = str(exc).lower()
         return "response_format" in text or "json_schema" in text or (strict and "strict" in text)
 
-    async def _send_payload(self, payload: dict[str, Any]) -> ModelResponse:
+    async def _send_payload(self, payload: dict[str, Any], deltas: _Deltas | None = None) -> ModelResponse:
         url = urljoin(self._base_url, "v1/chat/completions")
         delay = self._retry.backoff_seconds
 
         for attempt in range(1, self._retry.attempts + 1):
             try:
+                if deltas is not None:
+                    return await self._streamed(url, payload, deltas)
                 return self._parse(await self._post(url, payload))
             except (ModelTimeout, ModelRateLimited):
                 # Transient only. ModelProviderUnavailable and every other
@@ -343,45 +350,74 @@ class OpenAICompatibleModelClient:
                 delay *= self._retry.multiplier
         raise AssertionError("unreachable")  # pragma: no cover
 
-    async def _post(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
-        http = self._http()
+    async def _streamed(self, url: str, payload: dict[str, Any], deltas: _Deltas) -> ModelResponse:
+        """FR-221 (M70): one HTTP call of a streaming turn, a new attempt. The answer is assembled
+        from the chunks into the body `_parse` reads, so it is the response an unstreamed call
+        returns. A 4xx naming `stream` is a refusal: the call is made once more unstreamed, this
+        client streams no more, and the whole content reaches the callback as one piece -- as it
+        does on every later call."""
+        deltas.attempt += 1
+        if self._streams:
+            try:
+                response = await self._open(url, {**payload, "stream": True,
+                                                  "stream_options": {"include_usage": True}})
+            except ModelError as exc:
+                # The word `stream` (or `stream_options`), not "upstream" or "streaming" (M70 review F2).
+                if type(exc) is not ModelError or not _NAMES_STREAM.search(str(exc)):
+                    raise
+                self._streams = False
+                deltas.attempt += 1
+            else:
+                if "text/event-stream" in response.headers.get("content-type", "").lower():
+                    return self._parse(await self._read_chunks(response, deltas))
+                # A provider that ignored `stream` and answered whole is read as an unstreamed
+                # answer, with the same error classes (M70 review F4).
+                answer = self._parse(await self._body(response))
+                deltas.emit(answer.message.content)
+                return answer
+        answer = self._parse(await self._post(url, payload))
+        deltas.emit(answer.message.content)
+        return answer
+
+    async def _read_chunks(self, response: httpx.Response, deltas: _Deltas) -> dict[str, Any]:
+        """The server-sent events of a 2xx, each chunk scrubbed (FR-33) before its text reaches the
+        callback, assembled into one chat-completion body. Ends at `[DONE]`; ending before it is
+        ModelProviderUnavailable, and a chunk of the wrong shape is a ModelError.
+
+        Lines are split on bytes, at LF only (a CR before it dropped), never on the Unicode line
+        boundaries `str.splitlines` uses: an answer may hold a raw U+2028 or U+0085 (M70 review F1).
+        Each event's `data:` lines are joined with LF, as the SSE format says; an empty one is
+        skipped. Text that is not UTF-8 is a ModelError, as an unstreamed body is."""
+        assembled = _Assembled()
         try:
-            # Streamed, so the status is in hand before any body is read. A
-            # plain post() reads the body inside the request, and a failure
-            # there -- a body that cannot be decoded, a connection cut short --
-            # was raised before anything looked at the status (FR-33).
-            response = await http.send(
-                http.build_request(
-                    "POST",
-                    url,
-                    json=payload,
-                    headers={
-                        "Authorization": f"Bearer {self._api_key.reveal()}",
-                        "Content-Type": "application/json",
-                    },
-                ),
-                stream=True,
-            )
+            async for event in _events(response):
+                if event == b"[DONE]":
+                    return assembled.body()
+                deltas.emit(assembled.add(self._scrub(self._chunk(event))))
         except httpx.TimeoutException as exc:
             raise ModelTimeout(self._redact(str(exc))) from exc
-        # httpx.StreamError descends from RuntimeError, NOT from HTTPError, so
-        # catching HTTPError alone lets it escape this boundary.
         except (httpx.HTTPError, httpx.StreamError) as exc:
             raise ModelProviderUnavailable(self._redact(str(exc))) from exc
+        finally:
+            try:
+                await response.aclose()
+            except Exception:  # noqa: BLE001 - the answer is read; closing cannot change it (F9g)
+                pass
+        raise ModelProviderUnavailable("the provider's answer was cut off before [DONE]")
 
+    def _chunk(self, event: bytes) -> Any:
+        try:
+            return json.loads(event.decode("utf-8"))
+        except (ValueError, RecursionError) as exc:  # UnicodeDecodeError is a ValueError
+            text = event.decode("utf-8", errors="replace")
+            raise ModelError(f"provider sent a chunk that is not JSON: {self._redact(text, 200)!r}") from exc
+
+    async def _post(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._body(await self._open(url, payload))
+
+    async def _body(self, response: httpx.Response) -> dict[str, Any]:
+        """A 2xx's whole body as a JSON object (FR-33)."""
         status = response.status_code
-        if status >= 400:
-            # The status line decides the class, and nothing about the body can
-            # change it: the body is read for its message, within bounds, and a
-            # body that cannot be read leaves the status to speak for itself.
-            detail = self._error_text(status, await self._read_error_body(response))
-            if status == 429:
-                raise ModelRateLimited(detail)
-            if status >= 500:
-                raise ModelProviderUnavailable(detail)
-            # A raw provider exception must never escape this boundary.
-            raise ModelError(f"{status}: {detail}")
-
         body_readable = True
         try:
             await response.aread()
@@ -419,6 +455,48 @@ class OpenAICompatibleModelClient:
                 f"provider returned {type(body).__name__}, expected a JSON object"
             )
         return body
+
+    async def _open(self, url: str, payload: dict[str, Any]) -> httpx.Response:
+        """Sends the request and classifies its status (FR-33), returning a 2xx response whose
+        body is still unread."""
+        http = self._http()
+        try:
+            # Streamed, so the status is in hand before any body is read. A
+            # plain post() reads the body inside the request, and a failure
+            # there -- a body that cannot be decoded, a connection cut short --
+            # was raised before anything looked at the status (FR-33).
+            response = await http.send(
+                http.build_request(
+                    "POST",
+                    url,
+                    json=payload,
+                    headers={
+                        "Authorization": f"Bearer {self._api_key.reveal()}",
+                        "Content-Type": "application/json",
+                    },
+                ),
+                stream=True,
+            )
+        except httpx.TimeoutException as exc:
+            raise ModelTimeout(self._redact(str(exc))) from exc
+        # httpx.StreamError descends from RuntimeError, NOT from HTTPError, so
+        # catching HTTPError alone lets it escape this boundary.
+        except (httpx.HTTPError, httpx.StreamError) as exc:
+            raise ModelProviderUnavailable(self._redact(str(exc))) from exc
+
+        status = response.status_code
+        if status >= 400:
+            # The status line decides the class, and nothing about the body can
+            # change it: the body is read for its message, within bounds, and a
+            # body that cannot be read leaves the status to speak for itself.
+            detail = self._error_text(status, await self._read_error_body(response))
+            if status == 429:
+                raise ModelRateLimited(detail)
+            if status >= 500:
+                raise ModelProviderUnavailable(detail)
+            # A raw provider exception must never escape this boundary.
+            raise ModelError(f"{status}: {detail}")
+        return response
 
     # --- translation: canonical -> provider ---------------------------------
 
@@ -601,6 +679,155 @@ class OpenAICompatibleModelClient:
                 "finish_reason": finish_reason,
             },
         )
+
+
+# FR-221: a 4xx refusing streaming names the parameter: `stream` or `stream_options` as a word, not
+# "upstream", "downstream", "streaming" or "ConverseStream" (M70 review F2).
+_NAMES_STREAM = re.compile(r"(?<![a-z0-9])stream(?![a-z0-9])", re.IGNORECASE)
+
+
+_SSE_LINE = re.compile(rb"(:|data:|event:|id:|retry:|data$|event$|id$|retry$)")
+
+
+async def _events(response: httpx.Response) -> AsyncIterator[bytes]:
+    """FR-221: the data of each server-sent event of `response`, stripped, empty ones skipped. Lines
+    end at CRLF, LF or CR, as the SSE format allows (round 2 N4); a CR at the end of a block waits for
+    the next one, which may begin with its LF. At the end only a `[DONE]` with no blank line after it
+    is yielded: anything else unfinished there is a cut-off answer, not a malformed one. A body that
+    held no `data:` line at all is not an event stream: a ModelError (round 2 N2)."""
+    buffer, data, first, any_data, foreign = b"", [], True, False, False
+    async for block in response.aiter_bytes():
+        buffer += block
+        held = b"\r" if buffer.endswith(b"\r") else b""
+        text = buffer[:len(buffer) - len(held)].replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        *lines, rest = text.split(b"\n")
+        buffer = rest + held
+        for line in lines:
+            if first:
+                line, first = line.removeprefix(b"\xef\xbb\xbf"), False
+            if line:
+                if line.startswith(b"data:"):
+                    data.append(line[5:].removeprefix(b" "))
+                    any_data = True
+                foreign = foreign or not _SSE_LINE.match(line)
+                continue  # a comment, or a field other than data
+            event, data = b"\n".join(data).strip(), []
+            if event:
+                yield event
+    last = buffer.removesuffix(b"\r")
+    if first:
+        last = last.removeprefix(b"\xef\xbb\xbf")
+    if last.startswith(b"data:"):
+        data.append(last[5:].removeprefix(b" "))
+        any_data = True
+    foreign = foreign or bool(last.strip() and not _SSE_LINE.match(last))
+    if b"\n".join(data).strip() == b"[DONE]":
+        yield b"[DONE]"
+    elif foreign and not any_data:
+        raise ModelError("provider answered a streamed call with a body holding no server-sent event")
+
+
+class _Deltas:
+    """FR-221: where one turn call's text pieces go, numbered by the HTTP call that carried them."""
+
+    def __init__(self, callback: Any) -> None:
+        self.callback, self.attempt = callback, 0
+
+    def emit(self, text: Any) -> None:
+        if isinstance(text, str) and text:
+            self.callback(self.attempt, text)
+
+
+class _Assembled:
+    """FR-221: a streamed answer's chunks gathered into the chat-completion body an unstreamed call
+    returns -- the content, each tool call by `index`, the finish reason, the usage and the id. What
+    `_parse` reads of an unstreamed body it reads the same way here (M70 review F3, F5, F9)."""
+
+    def __init__(self) -> None:
+        self.pieces: list[str] | None = None  # None until a choice carries content, even ""
+        self.calls: dict[int, dict[str, Any]] = {}
+        self.chosen = False  # whether any chunk held this answer's choice
+        self.finish: Any = None
+        self.usage: Any = None
+        self.id: Any = None
+        self.model: Any = None
+
+    def add(self, chunk: Any) -> str | None:
+        """Takes one decoded chunk and returns its text piece, if any."""
+        if not isinstance(chunk, dict):
+            raise ModelError(f"provider sent a {type(chunk).__name__} chunk, expected an object")
+        if chunk.get("error") is not None:
+            raise ModelError(f"provider sent an error chunk: {str(chunk['error'])[:300]}")
+        self.id = self.id if chunk.get("id") is None else chunk["id"]
+        self.model = self.model if chunk.get("model") is None else chunk["model"]
+        if isinstance(chunk.get("usage"), dict):
+            self.usage = chunk["usage"]
+        choices = chunk.get("choices") or []
+        if not isinstance(choices, list):
+            raise ModelError(f"provider sent {type(choices).__name__} choices, expected a list")
+        piece = None
+        for choice in choices:
+            if not isinstance(choice, dict) or (choice.get("index") or 0) != 0:
+                continue  # one choice is asked for; any other is not this answer
+            self.chosen = True
+            delta = choice.get("delta") or {}
+            if not isinstance(delta, dict):
+                raise ModelError(f"provider sent a {type(delta).__name__} delta, expected an object")
+            if choice.get("finish_reason") is not None:
+                self.finish = choice["finish_reason"]
+            content = delta.get("content")
+            if content is not None:
+                if not isinstance(content, str):  # content parts, serialised as _parse does
+                    content = json.dumps(content, default=str)
+                self.pieces = [*(self.pieces or []), content]
+                if content:
+                    piece = content if piece is None else piece + content
+            self._calls(delta.get("tool_calls"))
+        return piece
+
+    def _calls(self, items: Any) -> None:
+        if items is None:
+            return
+        if not isinstance(items, list):
+            raise ModelError(f"provider sent {type(items).__name__} tool calls, expected a list")
+        for item in items:
+            index = item.get("index") if isinstance(item, dict) else None
+            if type(index) is not int:
+                raise ModelError("provider sent a tool call without an integer index")
+            call = self.calls.setdefault(index, {"id": "", "name": "", "arguments": []})
+            function = item.get("function") or {}
+            if not isinstance(function, dict):
+                raise ModelError(f"provider sent a {type(function).__name__} function, expected an object")
+            # Most providers send the id and name once; some repeat them in every piece, and a
+            # name may come in pieces. A piece equal to what is held is a repeat.
+            for key, value in (("id", item.get("id")), ("name", function.get("name"))):
+                value = str(value or "")
+                # A piece that starts with what is held is the whole so far -- a repeat, or a growing
+                # name ("get" then "get_weather", round 2 N3); any other is the next piece. A name
+                # whose pieces repeat ("a", "a" for "aa") stays ambiguous.
+                if value:
+                    call[key] = value if call[key] and value.startswith(call[key]) else call[key] + value
+            arguments = function.get("arguments")
+            if arguments is not None:
+                call["arguments"].append(arguments if isinstance(arguments, str) else json.dumps(arguments))
+
+    def body(self) -> dict[str, Any]:
+        if not self.chosen:  # as an unstreamed body with no choices (F5)
+            return {"choices": [], "model": self.model, **({"usage": self.usage} if self.usage is not None else {})}
+        content = None if self.pieces is None else "".join(self.pieces)
+        message: dict[str, Any] = {"role": "assistant", "content": content}
+        if self.calls:
+            message["tool_calls"] = [
+                {"id": call["id"], "type": "function",
+                 "function": {"name": call["name"], "arguments": "".join(call["arguments"])}}
+                for _, call in sorted(self.calls.items())]
+        body: dict[str, Any] = {"choices": [{"index": 0, "message": message, "finish_reason": self.finish}],
+                                "model": self.model}
+        if self.id is not None:
+            body["id"] = self.id
+        if self.usage is not None:
+            body["usage"] = self.usage
+        return body
 
 
 def _decode_arguments(raw: Any) -> tuple[dict[str, Any], str | None]:

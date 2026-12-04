@@ -43,7 +43,7 @@ from .executor import CALL_KEY, PreparedCall, ToolExecutor, idempotency_key
 from .handle import RunControl
 from .hooks import HookAction, RuntimeHook
 from .identity import PrincipalContext
-from .model import ModelClient, ModelRequest, ModelResponse, StopReason, Usage
+from .model import TEXT_DELTAS, ModelClient, ModelRequest, ModelResponse, StopReason, TextDelta, Usage
 from .outcomes import ApprovalRequired, Completed, Failed, RunInterruption, ToolExecutionOutcome
 from .primitives import Message, Role, ToolCall, ToolResult
 from .primitives import unstorable_reason
@@ -225,6 +225,14 @@ class AgentLoop:
         # events to record; None for a run that uses no MCP server.
         self._tools_refresh = tools_refresh
 
+    def _text_to(self, turn: int) -> Callable[[int, str], None] | None:
+        """FR-220, P6-D48: where a turn call's text pieces go, as TextDeltas of `turn`; None for a
+        run without stream_text. Only the turn call gets it: a compaction's call streams nothing."""
+        on_text = getattr(self._control, "on_text", None)
+        if on_text is None:
+            return None
+        return lambda attempt, text: on_text(TextDelta(turn, attempt, text))
+
     def _owned(self) -> dict[str, Any]:
         """FR-191: the owner keyword for a store write the run makes as the run, only when it has
         one, so a run off Postgres calls its interruption store exactly as before M55 (NFR-55)."""
@@ -396,10 +404,12 @@ class AgentLoop:
                     sending = True
                     control.in_flight = True
                     started_at, sent = wall_clock(), now_ns()
+                    streamed = TEXT_DELTAS.set(self._text_to(turn))
                     try:
                         response = await self._model.send(request)
                     finally:
                         control.in_flight = False
+                        TEXT_DELTAS.reset(streamed)
                     duration_ms = elapsed_ms(sent)
             except ModelError as exc:
                 # The client's own retries are exhausted, or the error is not

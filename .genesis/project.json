@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-12-03T12:13:39.264Z"
+    "updated_at": "2026-12-04T03:56:24.104Z"
   },
   "policy": {
     "ponytail": "full",
@@ -23,11 +23,11 @@
     }
   },
   "lifecycle": {
-    "phase": "build",
-    "status": "active",
-    "active_task": "M70-token-streaming",
+    "phase": "verify",
+    "status": "ready",
+    "active_task": null,
     "blocker": null,
-    "next_action": "Run the task pre-flight."
+    "next_action": "Review completed work and choose the next bounded outcome."
   },
   "commands": {},
   "workflow": {
@@ -9795,7 +9795,7 @@
     {
       "id": "M70-token-streaming",
       "outcome": "A run with stream_text yields the model's text as it is written through RunHandle.text(), while every stored record of the run is as an unstreamed run's",
-      "state": "active",
+      "state": "done",
       "risk": "medium",
       "owner": null,
       "scope": [],
@@ -9814,29 +9814,49 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_streaming.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M70-token-streaming-unit.json",
+            "source_hash": "32db104757666b9a9b95b99ae1c59ee3e4183c0a4045c10090415942b7855746",
+            "hash": "3f00247e9f1589d965b0e5fd9a739c0194124a9237f7d0cb6d2a5717ab5da3e4",
+            "observed_at": "2026-12-03T22:21:18.082Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M70-token-streaming-regression.json",
+            "source_hash": "32db104757666b9a9b95b99ae1c59ee3e4183c0a4045c10090415942b7855746",
+            "hash": "ded14f4ee41c78008ccc8f1fb0620ac4a025396af4f65e534a27cd8f298f4113",
+            "observed_at": "2026-12-04T01:18:31.794Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M70-token-streaming-docker.json",
+            "source_hash": "32db104757666b9a9b95b99ae1c59ee3e4183c0a4045c10090415942b7855746",
+            "hash": "3011549a4905745806df1def32a77da4e19e4007e0399303995f2eee6368c5a2",
+            "observed_at": "2026-12-04T03:55:43.745Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb",
+            "reason": "Owner approved after two review rounds (r2 approved, nits fixed) and passing unit, regression and Docker gates on source hash 32db1047",
+            "source_hash": "32db104757666b9a9b95b99ae1c59ee3e4183c0a4045c10090415942b7855746",
+            "observed_at": "2026-12-04T03:56:23.165Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -9845,7 +9865,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-12-02T09:45:54.855Z",
-      "updated_at": "2026-12-02T09:45:54.856Z"
+      "updated_at": "2026-12-04T03:56:24.103Z"
     }
   ],
   "learning_proposals": [],
@@ -12279,6 +12299,15 @@
       "task": "M69-prompt-caching",
       "human": "siva-rgb",
       "reason": "Owner reviewed the M69 diff, the passing unit and regression gates, and the ADR-12 rerun (-11.2% cost); approved 2026-12-03",
+      "revision": null
+    },
+    {
+      "id": "9d76e21d-eced-4ac7-ae87-b4387e7eef63",
+      "at": "2026-12-04T03:56:23.165Z",
+      "action": "approve",
+      "task": "M70-token-streaming",
+      "human": "siva-rgb",
+      "reason": "Owner approved after two review rounds (r2 approved, nits fixed) and passing unit, regression and Docker gates on source hash 32db1047",
       "revision": null
     }
   ],

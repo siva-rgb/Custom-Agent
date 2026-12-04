@@ -358,6 +358,9 @@ class RunConfig:
     # its run's manifest and read by nothing else. Set by Orchestrator.config(); None records NULL
     # (DECISION-05d0a716, NFR-50).
     role_turns: Mapping[str, int] | None = None
+    # FR-220 (M70): yield the model's text through RunHandle.text() as it is written. Opt-in, so a
+    # run nobody watches sends what it sent before (P6-D48).
+    stream_text: bool = False
 
     def __post_init__(self) -> None:
         # Before the range checks: a bool passes every one of them (True >= 1,
@@ -413,6 +416,8 @@ class RunConfig:
             raise ValueError(f"strict_output must be a bool, got {type(self.strict_output).__name__}")
         if self.strict_output and self.output_schema is None:
             raise ValueError("strict_output requires an output_schema")
+        if type(self.stream_text) is not bool:
+            raise ValueError(f"stream_text must be a bool, got {type(self.stream_text).__name__}")
         if not isinstance(self.briefed_inputs, (list, tuple)) or not all(
             isinstance(entry, tuple) and len(entry) == 2 and type(entry[0]) is str and entry[0]
             and isinstance(entry[1], ContentProvenance)
@@ -1173,7 +1178,7 @@ class Runner:
         forever (KNOWLEDGE-b3c2b462). Any other BaseException still passes
         through as control flow.
         """
-        handle = await self.start(spec, task, config)
+        handle = await self._start(spec, task, config, streams=False)  # FR-220: nobody reads its text
         try:
             result = await handle.result()
         except asyncio.CancelledError:
@@ -1191,6 +1196,9 @@ class Runner:
         errors raise here, at the call site, before any run is started. The run
         belongs to the event loop that started it.
         """
+        return await self._start(spec, task, config, streams=True)
+
+    async def _start(self, spec: AgentSpec, task: str, config: RunConfig, *, streams: bool) -> RunHandle:
         config = self._budgeted(config)
         opened = self._open(spec, config)
         loop = asyncio.get_running_loop()
@@ -1200,6 +1208,8 @@ class Runner:
         control.loop = loop
         handle = RunHandle(opened.scope.run_id, control, opened.meter, runner=self,
                            tenant_id=config.tenant_id, project_id=config.project_id)
+        if streams and config.stream_text:
+            control.on_text = handle._delta
         events = PublishingSink(opened.events, handle._publish, loop)
         # N2 (DECISION-66f9b517): the run's task holds no claim lease or bound of its starter's.
         from .claimlock import unbound_context
@@ -1350,6 +1360,8 @@ class Runner:
         from .claimlock import unbound_context
 
         handle._resumed = True  # its stream starts at RunResumed, numbered on from the run's events
+        if config.stream_text:  # FR-220: its text from the resumed turns on
+            control.on_text = handle._delta
         # Pre-review (Sonnet F3): in its paused turn, and its owner's, from the start, so aclose()
         # before its task has begun detaches it. FR-202 (M60): only a paused row's run is paused; a
         # recovered running run is cancelled by aclose() as any running run is.

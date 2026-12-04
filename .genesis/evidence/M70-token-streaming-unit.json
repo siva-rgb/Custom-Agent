@@ -1,0 +1,22 @@
+{
+  "task": "M70-token-streaming",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_streaming.py -q -p no:cacheprovider",
+  "started_at": "2026-12-03T22:21:04.988Z",
+  "observed_at": "2026-12-03T22:21:18.082Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "........................................................................ [ 98%]\r\n.                                                                        [100%]\r\n73 passed in 11.35s\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "1ff53266a243091b93221013cf97bff9dd7c2854",
+    "dirty": true
+  },
+  "source_hash": "32db104757666b9a9b95b99ae1c59ee3e4183c0a4045c10090415942b7855746",
+  "environment": {
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "3f00247e9f1589d965b0e5fd9a739c0194124a9237f7d0cb6d2a5717ab5da3e4"
+}

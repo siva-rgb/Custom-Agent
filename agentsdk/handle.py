@@ -53,6 +53,9 @@ class RunControl:
         # (P2-D7); waiting for a provider slot is not in flight.
         self.in_flight = False
         self.cancelled_in_flight = False
+        # FR-220 (M70): where the loop sends the text pieces of its turn calls; set by
+        # Runner.start for a run with stream_text, None for every other run.
+        self.on_text: Callable[[Any], None] | None = None
         self.turns = 0
         # M19, FR-75: why this run has failed although its model may still answer,
         # set by the plan tool through its scope while the run's plan is unresolved
@@ -332,6 +335,7 @@ class RunHandle:
         # FR-115 (M30): approve and reject decide through the Runner that started the run.
         self._runner, self._tenant_id, self._project_id = runner, tenant_id, project_id
         self._events: dict[int, RunEvent] = {}
+        self._deltas: list[Any] = []  # FR-220: the run's TextDeltas, in the order written
         self._waiters: list[asyncio.Future[None]] = []
         self._ended = False
         self._resumed = False  # FR-197: set by Runner.resume, whose stream starts at RunResumed
@@ -364,6 +368,33 @@ class RunHandle:
                 finally:
                     if waiter in self._waiters:
                         self._waiters.remove(waiter)
+
+    def text(self) -> AsyncIterator[Any]:
+        """FR-220 (M70): every TextDelta of the run from its first, whenever this is called,
+        then each new one as the model writes it. Ends when the run ends. Cancelling the
+        iteration does not cancel the run. A run without stream_text yields none."""
+        return self._text()
+
+    async def _text(self) -> AsyncIterator[Any]:
+        index = 0
+        while True:
+            if index < len(self._deltas):
+                index += 1
+                yield self._deltas[index - 1]
+            elif self._ended:
+                return
+            else:
+                waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+                self._waiters.append(waiter)
+                try:
+                    await waiter
+                finally:
+                    if waiter in self._waiters:
+                        self._waiters.remove(waiter)
+
+    def _delta(self, delta: Any) -> None:
+        self._deltas.append(delta)
+        self._wake()
 
     async def result(self) -> RunResult:
         """The run's RunResult, the same object however often it is awaited.
