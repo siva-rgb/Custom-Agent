@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-12-04T03:56:24.104Z"
+    "updated_at": "2026-12-04T12:24:47.419Z"
   },
   "policy": {
     "ponytail": "full",
@@ -23,19 +23,19 @@
     }
   },
   "lifecycle": {
-    "phase": "verify",
-    "status": "ready",
-    "active_task": null,
+    "phase": "build",
+    "status": "active",
+    "active_task": "M72-vm-tools",
     "blocker": null,
-    "next_action": "Review completed work and choose the next bounded outcome."
+    "next_action": "Run the task pre-flight."
   },
   "commands": {},
   "workflow": {
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-12-03T02:26:34.149Z",
-      "source_hash": "de827a2cf67ef6d8e7b6aaf2a408af0d68ac25c682c54ba52c5e133d28543e91",
+      "at": "2026-12-04T05:30:15.598Z",
+      "source_hash": "2cf347494f8edbcd96d2c30b1d111d0c61d8e1827f220b4c0b5d2fe6d3098e2e",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -69,6 +69,8 @@
         "AC-125",
         "AC-126",
         "AC-127",
+        "AC-128",
+        "AC-129",
         "AC-13",
         "AC-14",
         "AC-15",
@@ -301,6 +303,14 @@
         "FR-22",
         "FR-220",
         "FR-221",
+        "FR-222",
+        "FR-223",
+        "FR-224",
+        "FR-225",
+        "FR-226",
+        "FR-227",
+        "FR-228",
+        "FR-229",
         "FR-23",
         "FR-24",
         "FR-25",
@@ -453,19 +463,20 @@
         "NFR-69",
         "NFR-7",
         "NFR-70",
+        "NFR-71",
         "NFR-8",
         "NFR-9"
       ]
     },
     "plan_check": {
-      "at": "2026-12-03T02:26:34.650Z",
-      "source_hash": "f99c569639694dcdecd10a46e9c109cdc1cf0422063a20ed67bb98e68969b3e8"
+      "at": "2026-12-04T05:34:55.034Z",
+      "source_hash": "49f8f1546537a2d8f30904ca9b616f48d3bd51a281578fc2b9df4d74ab584a1c"
     },
     "plan_approval": {
       "human": "siva-rgb",
-      "reason": "owner approved 2026-12-03: NFR-69 lists M69's one-line edit to the client helpers of test_model_client.py and test_honest_results.py (cache_prompts=False)",
-      "at": "2026-12-03T02:26:34.869Z",
-      "source_hash": "f99c569639694dcdecd10a46e9c109cdc1cf0422063a20ed67bb98e68969b3e8"
+      "reason": "Owner approved 2026-12-04: M71-vm-provider then M72-vm-tools; M73 and M74 specified after M72; replay after M74",
+      "at": "2026-12-04T05:38:34.290Z",
+      "source_hash": "49f8f1546537a2d8f30904ca9b616f48d3bd51a281578fc2b9df4d74ab584a1c"
     }
   },
   "artifacts": [
@@ -507,6 +518,8 @@
         "AC-125",
         "AC-126",
         "AC-127",
+        "AC-128",
+        "AC-129",
         "AC-13",
         "AC-14",
         "AC-15",
@@ -739,6 +752,14 @@
         "FR-22",
         "FR-220",
         "FR-221",
+        "FR-222",
+        "FR-223",
+        "FR-224",
+        "FR-225",
+        "FR-226",
+        "FR-227",
+        "FR-228",
+        "FR-229",
         "FR-23",
         "FR-24",
         "FR-25",
@@ -891,15 +912,16 @@
         "NFR-69",
         "NFR-7",
         "NFR-70",
+        "NFR-71",
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "de827a2cf67ef6d8e7b6aaf2a408af0d68ac25c682c54ba52c5e133d28543e91",
+      "source_hash": "2cf347494f8edbcd96d2c30b1d111d0c61d8e1827f220b4c0b5d2fe6d3098e2e",
       "approval": {
         "human": "siva-rgb",
-        "reason": "owner approved 2026-12-03: NFR-69 lists M69's one-line edit to the client helpers of test_model_client.py and test_honest_results.py (cache_prompts=False)",
-        "at": "2026-12-03T02:26:34.370Z",
-        "source_hash": "de827a2cf67ef6d8e7b6aaf2a408af0d68ac25c682c54ba52c5e133d28543e91"
+        "reason": "Owner approved 2026-12-04: Phase 6 increment 4, the VirtualBox VM workspace provider (FR-222 to FR-229, NFR-71, AC-128, AC-129); order M71, M72, M73, M74, then replay",
+        "at": "2026-12-04T05:34:39.674Z",
+        "source_hash": "2cf347494f8edbcd96d2c30b1d111d0c61d8e1827f220b4c0b5d2fe6d3098e2e"
       }
     }
   ],
@@ -4885,6 +4907,22 @@
       "source": "M62 round 3 review (Sonnet 5.5)",
       "tags": [],
       "recorded_at": "2026-12-02T02:17:52.550Z"
+    },
+    {
+      "id": "KNOWLEDGE-5d64418a",
+      "title": "VM provider study 2026-12-04",
+      "text": "VirtualBox 7.0.8 runs under Hyper-V on this host (slow). Ubuntu 24.04 cloud image, NoCloud seed over a 127.0.0.1 HTTP server: first boot 115 s. Linked clone 0.15-0.17 s; boots to SSH ~65 s (40 s guest after masking snapd, apport, grub units). Clones must keep the template MACs (netplan matches MAC). One command over SSH as a systemd-run transient unit ~1.05 s (Docker ~0.4 s). PrivateNetwork=yes leaves lo only (10.0.2.2 = host loopback unreachable); ProtectSystem=strict read-only root; MemoryMax+MemorySwapMax=0 gives unit result oom-kill with CPU time; TasksMax=64 stopped a fork loop at 63; NoNewPrivileges blocks sudo; systemctl kill SIGKILL of the unit ends a TERM-ignoring setsid child. TemporaryFileSystem=/tmp needs mode=1777.",
+      "source": "scratchpad vm study, SPEC Phase 6 increment 4",
+      "tags": [],
+      "recorded_at": "2026-12-04T05:28:06.753Z"
+    },
+    {
+      "id": "KNOWLEDGE-a3ff2d5c",
+      "title": "VirtualBox and systemd facts the VM provider rests on (M71)",
+      "text": "Found building and testing M71 on 2026-12-04: (1) VirtualBox 7 NAT hides the host's loopback from a guest unless --nat-localhostreachable1 is on; the template builder turns it on to serve the cloud-init seed and off before the snapshot, so no clone reaches host loopback services. showvminfo does not show the setting; the .vbox XML does (localhost-reachable). (2) Ubuntu 24.04 mounts /run noexec: the post-stop script is run as /bin/sh <path>. (3) A transient unit's command expands no %-specifiers, but systemd-run expands $ in the command line unless --expand-environment=no (systemd 255). (4) A command's cgroup limits are read at /sys/fs/cgroup plus the path in /proc/self/cgroup, not at the cgroup root.",
+      "source": "M71 live tests and independent review F1, 2026-12-04",
+      "tags": [],
+      "recorded_at": "2026-12-04T08:18:44.588Z"
     }
   ],
   "tasks": [
@@ -4907,9 +4945,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb",
-            "reason": "owner approved 2026-12-03: NFR-69 lists M69's one-line edit to the client helpers of test_model_client.py and test_honest_results.py (cache_prompts=False)",
-            "source_hash": "3394e5e69e875dee1704ddd482e87a99e7bc7be79388480f2b452193f8a40ada",
-            "observed_at": "2026-12-03T02:26:34.370Z"
+            "reason": "Owner approved 2026-12-04: Phase 6 increment 4, the VirtualBox VM workspace provider (FR-222 to FR-229, NFR-71, AC-128, AC-129); order M71, M72, M73, M74, then replay",
+            "source_hash": "22d16d19a9f615afdc0057ec7835a35159664bb5e378b1879fd88fa932a91e3d",
+            "observed_at": "2026-12-04T05:34:39.674Z"
           }
         }
       ],
@@ -4919,7 +4957,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-12-03T02:26:34.370Z"
+      "updated_at": "2026-12-04T05:34:39.674Z"
     },
     {
       "id": "M1-primitives",
@@ -9866,6 +9904,145 @@
       "limitations": [],
       "created_at": "2026-12-02T09:45:54.855Z",
       "updated_at": "2026-12-04T03:56:24.103Z"
+    },
+    {
+      "id": "M71-vm-provider",
+      "outcome": "A run's workspace can be its own VirtualBox VM: a template built from a checked Ubuntu image, VirtualBoxProvider passing the workspace contract live, every command in a hardened systemd unit inside the VM, example 54",
+      "state": "done",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [
+        "M70-token-streaming"
+      ],
+      "requirements": [
+        "FR-222",
+        "FR-223",
+        "FR-224",
+        "FR-225",
+        "FR-226",
+        "FR-227",
+        "FR-228",
+        "NFR-71",
+        "AC-128"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_vm_provider.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M71-vm-provider-unit.json",
+            "source_hash": "3abb39f5df3468b3bd051eb00a2294e757273a821743e3dbbc3985d59c9040de",
+            "hash": "5c9914b351b8c6d2f39eebfe070632f10249c6f3a8f68b9e5ab8e12bcf68add9",
+            "observed_at": "2026-12-04T08:51:46.426Z"
+          }
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M71-vm-provider-regression.json",
+            "source_hash": "3abb39f5df3468b3bd051eb00a2294e757273a821743e3dbbc3985d59c9040de",
+            "hash": "a26f83c5bd2e786fc8a9b97e39b83ed9a29d8a94668ba995d4ad6d2bd3a7dc6b",
+            "observed_at": "2026-12-04T11:51:33.126Z"
+          }
+        },
+        {
+          "id": "vm",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_vm_provider.py -m vm -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M71-vm-provider-vm.json",
+            "source_hash": "3abb39f5df3468b3bd051eb00a2294e757273a821743e3dbbc3985d59c9040de",
+            "hash": "d08d1a497b67d401d6e999366e7af2516b962a896b9e838fd9f57d1c6033eb2f",
+            "observed_at": "2026-12-04T12:18:51.454Z"
+          }
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb",
+            "reason": "Owner approved after gates unit, regression and vm passed on 3abb39f5df34; review findings F1-F11 and the removal regression fixed",
+            "source_hash": "3abb39f5df3468b3bd051eb00a2294e757273a821743e3dbbc3985d59c9040de",
+            "observed_at": "2026-12-04T12:24:46.867Z"
+          }
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-12-04T05:34:54.467Z",
+      "updated_at": "2026-12-04T12:24:47.419Z"
+    },
+    {
+      "id": "M72-vm-tools",
+      "outcome": "The workspace tools, plans and the hostile-code exit check run on VirtualBox VMs: examples 34 and 35 live, example 36's hostile plan passing every FR-154 check three times, the killed Runner's VMs reaped",
+      "state": "active",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [
+        "M71-vm-provider"
+      ],
+      "requirements": [
+        "FR-229",
+        "NFR-71",
+        "AC-129"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_vm_workspace.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "vm",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_vm_provider.py tests/test_vm_workspace.py -m vm -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pending",
+          "evidence": null
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-12-04T05:34:54.763Z",
+      "updated_at": "2026-12-04T05:34:54.763Z"
     }
   ],
   "learning_proposals": [],
@@ -12308,6 +12485,15 @@
       "task": "M70-token-streaming",
       "human": "siva-rgb",
       "reason": "Owner approved after two review rounds (r2 approved, nits fixed) and passing unit, regression and Docker gates on source hash 32db1047",
+      "revision": null
+    },
+    {
+      "id": "4a0e5d43-adae-4af2-8d36-57e0ecc88837",
+      "at": "2026-12-04T12:24:46.867Z",
+      "action": "approve",
+      "task": "M71-vm-provider",
+      "human": "siva-rgb",
+      "reason": "Owner approved after gates unit, regression and vm passed on 3abb39f5df34; review findings F1-F11 and the removal regression fixed",
       "revision": null
     }
   ],

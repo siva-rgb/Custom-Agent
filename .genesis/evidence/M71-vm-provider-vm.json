@@ -1,0 +1,22 @@
+{
+  "task": "M71-vm-provider",
+  "gate": "vm",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_vm_provider.py -m vm -q -p no:cacheprovider",
+  "started_at": "2026-12-04T11:51:33.702Z",
+  "observed_at": "2026-12-04T12:18:51.454Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "......................                                                   [100%]\r\n22 passed, 38 deselected in 1636.79s (0:27:16)\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "563ec2fca0dd5f3ff675c36fc39abe6e64a28ba7",
+    "dirty": true
+  },
+  "source_hash": "3abb39f5df3468b3bd051eb00a2294e757273a821743e3dbbc3985d59c9040de",
+  "environment": {
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "d08d1a497b67d401d6e999366e7af2516b962a896b9e838fd9f57d1c6033eb2f"
+}

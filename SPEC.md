@@ -1862,6 +1862,87 @@ so its recording (FR-211) covers the final request shape.
   and the whole content reaches the callback as one delta. With no callback, the client sends
   what it sends today.
 
+### Phase 6, increment 4: the VM workspace provider (M71 to M74)
+
+The owner asked on 2026-12-04 for agents that work in a virtual machine, after comparing the SDK
+with the Claude Agent SDK and the OpenAI Agents SDK. Increment 4 adds a second real
+`WorkspaceProvider`: each workspace is its own VirtualBox VM, so a run's commands are behind a
+kernel of their own, not only a container's namespaces. The workspace tools, approvals, plans,
+compute charging, lifetime, reaping, records and crash recovery are the `WorkspaceManager`'s and
+work unchanged over it (P5-D2). Replay (M63 to M67) resumes after M74.
+
+**The study** (2026-12-04, this host: Windows 11 Home, 16 GB, Docker Desktop with Hyper-V on,
+VirtualBox 7.0.8, Ubuntu 24.04 cloud image checked against Ubuntu's published SHA-256):
+- VirtualBox runs under Hyper-V through Windows' hypervisor platform; it is slow but works.
+- The template's first boot, with cloud-init seeded over a localhost HTTP server, took 115 s. A
+  linked clone of its snapshot is made in 0.15 to 0.17 s and boots to SSH in about 65 s (40 s in the
+  guest once snapd, apport and grub's units are masked; 52 s without). A clone given new MAC
+  addresses has no network, because the image's netplan matches the template's MAC: clones keep them.
+- One command run over SSH as a transient systemd unit takes about 1.05 s, against Docker's ~0.4 s;
+  the SSH handshake is most of it.
+- Inside the VM a unit with `PrivateNetwork=yes` sees only `lo`: the NAT host (`10.0.2.2`, which is
+  the host's loopback, so its PostgreSQL port) and the internet are unreachable. `ProtectSystem=strict`
+  leaves `/` read-only. `MemoryMax` with `MemorySwapMax=0` ended an allocator with the unit result
+  `oom-kill`, and its CPU time was reported. `TasksMax=64` stopped a fork loop at 63. `sudo` is refused
+  under `NoNewPrivileges`. A command that ignored SIGTERM and left its session was gone, with every
+  process, after `systemctl kill --signal=SIGKILL` of its unit. Stdin and the exit code pass through.
+
+| Decision | Choice (P6-D50 to P6-D59, 2026-12-04) |
+|---|---|
+| P6-D50 Scope and order | The owner chose VirtualBox, and on 2026-12-04 the whole increment before replay: M71 (the provider) and M72 (tools, plans and the hostile-code check on it), then M73 (egress) and M74 (snapshots and sandboxed MCP servers), then replay (M63 to M67), which calls no workspace provider and so does not depend on the order. M73 and M74 are specified, and their requirements approved, once M72 is done. Until then a VM workspace refuses egress, snapshots and sandboxed MCP servers by name. |
+| P6-D51 Backend | `VirtualBoxProvider`, driving the `VBoxManage` CLI and the system OpenSSH client as `asyncio` subprocesses with argument lists, never a shell. No runtime dependency is added (NFR-6). It is a `WorkspaceProvider` (FR-138); the manager is its only caller. |
+| P6-D52 One VM per workspace | A workspace is a linked clone of a template's snapshot, started headless, keeping the template's MAC addresses. Its `/workspace` is the VM's own disk. One VM serves every command of its workspace, each command in its own transient unit (P6-D54). |
+| P6-D53 The template | Built once by `scripts/vm/build_template.py` from an Ubuntu 24.04 cloud image whose SHA-256 it checks against Ubuntu's published sum, seeded over a localhost-only HTTP server, then powered off and snapshotted. `WorkspaceSpec.image` names it as `<template>@sha256:<hex>`, the SHA-256 of its base disk computed at build and kept in the template's extradata; a spec whose digest is not the template's fails the workspace `WorkspaceUnavailable`. `WorkspaceSpec` is unchanged: the reference has the form P5-D6 already requires. |
+| P6-D54 A command | Run over SSH as root as `systemd-run --wait --pipe` of a transient unit named for its command id, with: `User=agent`, `WorkingDirectory=/workspace`, `PrivateNetwork=yes`, `NoNewPrivileges=yes`, an empty `CapabilityBoundingSet`, `ProtectSystem=strict`, `ReadWritePaths=/workspace`, `ProtectHome=yes`, `TemporaryFileSystem=/tmp` sized `tmp_bytes`, `PrivateDevices=yes`, `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`, `ProtectControlGroups=yes`, `ProtectProc=invisible`, `MemoryMax` and no swap, `TasksMax` from `pids`, `CPUQuota` from `cpus`, and CPU accounting. Fixed, never configurable down, as P5-D6 is. A timeout or a cancel is `systemctl kill --signal=SIGKILL` of the unit, the total kill. |
+| P6-D55 Transport | Key-only SSH to `127.0.0.1` on a port the clone's NAT forwards, with the template's host key pinned in a known-hosts file the provider writes, so a different listener on that port is refused. The client key is the provider's, made by the build script. A `WorkspaceSpec.env` value reaches a command through a root-only file in the VM written over SSH's stdin, never on a command line. |
+| P6-D56 Lifetime | A clone is named `agentsdk-ws-<workspace_id>` and carries FR-151's labels as VirtualBox extradata. `list_owned` reads them; `remove` powers the VM off and deletes it with its disk; reaping is FR-151's. A VM without the labels is never touched. |
+| P6-D57 Setup bound | A provider may name its own setup bound, `setup_seconds`; the manager uses it in place of `SETUP_SECONDS` where it bounds a creation, an import or a start. `VirtualBoxProvider`'s is 300 s, from the measured 65 s boot under concurrent creation. Docker and the fake keep 120 s. |
+| P6-D58 Cost | Declared: a VM workspace takes about a minute to create and a second a command on this host. A pool of booted VMs is not built. |
+| P6-D59 Process | Lighter, as P6-D49: one review round per milestone. M71's gates are unit, regression and `vm`; M72's add Docker, since it is the increment's exit for now. |
+
+- FR-222: **The template** (M71, P6-D53). `scripts/vm/build_template.py --name NAME --out DIR`
+  downloads the Ubuntu 24.04 cloud image, refuses it unless its SHA-256 equals the published sum,
+  makes the provider's SSH key pair in `DIR`, creates and boots a VM seeded by a NoCloud HTTP server
+  bound to `127.0.0.1` only (root by key only, password login off, user `agent` uid 1500 without
+  sudo, `/workspace` owned by it, the units the study names masked, cloud-init disabled after its
+  first run), records the template's SSH host key, powers it off, snapshots it `base`, and writes the
+  base disk's SHA-256 to its extradata. It prints the `WorkspaceSpec.image` to use. It touches no VM
+  but the one it creates, and fails, naming the step, if any step fails.
+- FR-223: **The provider** (M71, P6-D51, P6-D52, P6-D55, P6-D56).
+  `VirtualBoxProvider(template, key_path, *, vboxmanage=None, ssh="ssh")` is exported from
+  `agentsdk.workspace.virtualbox`, `name` `"virtualbox"`. `create` clones the template's `base`
+  snapshot linked, sets the VM's memory to `memory_bytes` plus 512 MiB and its CPUs to `cpus` rounded
+  up, forwards a free local port to its SSH port, starts it headless and waits for SSH within the setup
+  bound; a missing `VBoxManage`, template or snapshot, a digest that differs, or a VM that does not
+  answer fails the workspace `WorkspaceUnavailable`, naming the cause's class, and removes what it
+  made. `remove` and `list_owned` act as P6-D56 states.
+- FR-224: **Commands** (M71, P6-D54). `run` runs `argv` as P6-D54 states with `stdin`, keeping each
+  stream up to `max_output_bytes` and counting what it produced, and returns `CommandOutcome`: the
+  exit code; `killed` `"timeout"` or `"cancelled"` after the unit's kill; `killed` `"limit"` with
+  `limit` `"memory_bytes"` when the unit's result is `oom-kill`; and `cpu_seconds` from the unit's
+  CPU usage, charged by FR-156's rule. `kill` kills the unit and raises when it may still run. An SSH
+  or VM failure raises `WorkspaceUnavailable`.
+- FR-225: **Files** (M71). `import_`, `export`, `list` and `size` move tar streams over SSH and read
+  the workspace as `DockerProvider` does, through the same host-side checks (P5-D8, FR-143): regular
+  files and directories only, the same bounds, the same errors.
+- FR-226: **Not yet** (M71, P6-D50). On `VirtualBoxProvider` a spec with `egress` fails the
+  workspace `WorkspaceUnavailable("egress: not supported by virtualbox until M73")`; `snapshot`,
+  `remove_snapshot` and a spec's `from_snapshot` raise it naming M74, and `list_snapshots` returns
+  none; `stop_egress` and `start_egress` do nothing for a workspace without egress. A sandboxed MCP
+  server on a VM workspace is refused naming M74. `release` is not provided, as FR-205 allows.
+- FR-227: **The setup bound** (M71, P6-D57) as P6-D57 states, read once per provider. The
+  workspace tools' executor deadline (FR-148) uses the same bound.
+- FR-228: **Example 54** (`scripts/54_vm_workspace.py`, M71) runs example 33's agent on
+  `VirtualBoxProvider`: a command's output, a non-zero exit, a refused bound, a written and exported
+  file, the hardening in force read from inside a command (`lo` only, `/` read-only, the user, the
+  limits), and the records of FR-140. It runs live with VirtualBox and a template, prints
+  `[SKIP] virtualbox not ready` otherwise, and runs on `FakeProvider` offline in the gates.
+- FR-229: **Tools, plans and the hostile-code check on a VM** (M72). Examples 34 and 35 run on
+  `VirtualBoxProvider` live, as they run on Docker. Example 36's hostile plan takes
+  `--provider virtualbox`, where its host probe is `10.0.2.2:5432`, and every check FR-154 states
+  holds on it, three times live as a test marked `vm`, a child `Runner` process killed mid-command
+  and its VMs reaped by the next `Runner`.
+
 ## Non-functional requirements
 
 - NFR-1: Provider-agnostic. Switching between `openai.*`, `bedrock.*`, `azure.*`, and `vertex_ai.*` models is a configuration change only — no SDK source file changes, no new adapter.
@@ -1983,6 +2064,12 @@ so its recording (FR-211) covers the final request shape.
   payload. A marker carries nothing but the message content already sent. A text delta is never
   stored, written to an event sink or exported, and never carries a credential (FR-33's scrub
   applies to each piece before the callback sees it).
+- NFR-71: Phase 6's increment 4 adds no runtime dependency (NFR-6), no migration and no stored
+  column: a VM workspace is recorded as any workspace is (FR-140), its provider `virtualbox` and its
+  image the template's reference. With `DockerProvider` or `FakeProvider` nothing changes but the
+  setup bound's lookup (P6-D57). No `WorkspaceSpec.env` value appears on a host or guest command
+  line, in a row, an event, the manifest or VirtualBox's extradata. The provider never starts,
+  stops, alters or deletes a VM it did not label.
 
 ## Constraints
 
@@ -2017,6 +2104,7 @@ so its recording (FR-211) covers the final request shape.
 - Phase 5A's second increment delegates one level only: a child has no delegation tool and returns text, not files (P5A-D16, P5A-D17). There are no loop nodes and no change to orchestrated plans (P5A-D3). A child's reservation is a fixed share of its parent's remainder, never a sum the model chooses (P5A-D15). Resuming a delegating run is Phase 6.
 - Token streaming (FR-220, FR-221) streams assistant text only: no tool-call arguments, no reasoning text, no deltas of a compaction or a child, and none stored or replayed.
 - Structured output (FR-216, FR-217) returns no typed object and never rewrites a caller's schema to fit a provider's strict subset.
+- Phase 6's increment 4 has one VM backend, VirtualBox, and no cloud VM, no pool of booted VMs, no Windows guest and no desktop or screen tool. Until M73 and M74 a VM workspace has no egress, no snapshot and no sandboxed MCP server (P6-D50). It does not adopt a VM another `Runner` powered off; recovery uses `list_owned` as it finds the VM.
 - None of the three Stage 2 products is built or started.
 - M8 adds no SDK capability. Examples that reach toward later phases (MCP, delegation) bridge or record by hand and say that they do.
 - M9 measures and records cost; it enforces no budget. ADR-06's ceilings and reservations are Phase 2.
@@ -2511,6 +2599,23 @@ found the defects, turned into assertions.
   `cancelled` as today; a run without `stream_text` streams nothing and sends no `stream` field.
   Live, on the gateway's model: a run with `stream_text` yields more than one delta, their join
   equals `RunResult.output`, and its usage and cost equal an unstreamed run's accounting.
+
+### Phase 6, increment 4
+
+- AC-128: FR-222 to FR-228. Offline: each argument list the provider builds (clone, VM settings,
+  port forward, start, the command's unit with every P6-D54 property, the kill, the removal) is
+  checked exactly; each FR-223 failure removes what it made and names its cause's class; FR-226's
+  refusals name their milestone; the setup bound is the provider's. Live, marked `vm`, with a
+  template built by FR-222: the workspace contract suite (`tests/workspace_contract.py`) passes on
+  `VirtualBoxProvider`; from inside a command the network is `lo` only, the host's `10.0.2.2:5432`
+  and a public address are unreachable, `/` is read-only, the user is `agent`, and `sudo` fails; an
+  allocator past `memory_bytes` ends `limit` `"memory_bytes"`; a fork loop stays under `pids`; a
+  command that ignores SIGTERM and leaves its session is gone after a timeout and after a cancel;
+  an `env` value reaches the command and no command line; `aclose` and reaping leave no labelled VM;
+  a VM without labels is untouched; example 54 runs.
+- AC-129: FR-229. Live, marked `vm`: examples 34 and 35 run on `VirtualBoxProvider`, and example 36's
+  hostile plan passes every FR-154 check on it three times, the killed `Runner`'s VMs reaped.
+  Offline the same plan passes on `FakeProvider`.
 
 ## Risks
 

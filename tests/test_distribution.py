@@ -109,6 +109,8 @@ EXPECTED_EXAMPLES = {
     "50_recovery_contention.py",
     # FR-210 (M62): rebuilding a run and checking it.
     "51_reconstruct.py",
+    # FR-228 (M71): a VM workspace.
+    "54_vm_workspace.py",
 }
 
 

@@ -63,12 +63,13 @@ def _spec(name: str, description: str, properties: dict[str, Any], required: lis
         approval_policy=approval, timeout_seconds=timeout, result_provenance=UNTRUSTED)
 
 
-def specs(spec: WorkspaceSpec) -> dict[str, ToolSpec]:
+def specs(spec: WorkspaceSpec, setup: float = SETUP_SECONDS) -> dict[str, ToolSpec]:
     # The executor's deadline is past the workspace's setup bound, both size reads a stale workspace
     # takes -- the one before a command and the one after it -- and the command's own timeout, so a
     # command that starts ends by its timeout and reports it, rather than being abandoned by the
     # executor (FR-148, FR-155; DECISION-e799700b, DECISION-4689af02, DECISION-97b301ea).
-    deadline = SETUP_SECONDS + 2 * MEASURE_SECONDS + spec.max_command_seconds + 30.0
+    # FR-227 (M71): the setup bound is the provider's.
+    deadline = setup + 2 * MEASURE_SECONDS + spec.max_command_seconds + 30.0
     return {
         "run_command": _spec(
             "run_command",
@@ -165,11 +166,12 @@ def files_tar(files: Mapping[str, bytes]) -> bytes:
     return buffer.getvalue()
 
 
-def workspace_tools(binding: Any, spec: WorkspaceSpec, names: Iterable[str]) -> list[Tool]:
+def workspace_tools(binding: Any, spec: WorkspaceSpec, names: Iterable[str],
+                    setup: float = SETUP_SECONDS) -> list[Tool]:
     """The workspace tools `names` lists, bound to one run's workspace through `binding` -- the
     manager's handle on that run, which creates the workspace at its first need (FR-138)."""
     wanted = set(names)
-    declared = specs(spec)
+    declared = specs(spec, setup)
 
     async def run_command(argv: list[str], scope: ToolScope, stdin: str | None = None,
                           timeout_seconds: float | None = None) -> str:

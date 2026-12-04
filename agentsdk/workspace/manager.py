@@ -294,8 +294,8 @@ class _Barrier:
         self.reached = asyncio.get_running_loop().create_future()
 
 
-def _not_ready() -> WorkspaceUnavailable:
-    return WorkspaceUnavailable(f"the workspace was not ready within its setup bound of {SETUP_SECONDS} s")
+def _not_ready(seconds: float) -> WorkspaceUnavailable:
+    return WorkspaceUnavailable(f"the workspace was not ready within its setup bound of {seconds} s")
 
 
 def _under_way(creating: asyncio.Future[Any] | None) -> bool:
@@ -350,9 +350,9 @@ class RunWorkspace:
             return self.handle
         # The setup has a bound of its own, inside the tools' deadline, so a command that starts
         # ends by its own timeout and never by the executor's (DECISION-e799700b).
-        deadline = time.monotonic() + SETUP_SECONDS
+        deadline = time.monotonic() + self._manager.setup_seconds
         try:
-            async with asyncio.timeout(SETUP_SECONDS):
+            async with asyncio.timeout(self._manager.setup_seconds):
                 if not _under_way(space.creating):
                     # Cancellable, both: what dead Runners left is reaped, then a slot is waited
                     # for (FR-151, FR-152). Only the creation, once begun, is waited out by a
@@ -373,7 +373,7 @@ class RunWorkspace:
                         space.creating = asyncio.ensure_future(self._create())
                         self._manager.slots.release(space)
         except TimeoutError:
-            raise _not_ready() from None
+            raise _not_ready(self._manager.setup_seconds) from None
         if self.removed or self.detached or space.creating is None:
             raise WorkspaceUnavailable("this run's workspace was removed")
         if self.handle is not None:
@@ -388,7 +388,7 @@ class RunWorkspace:
             raise
         if not creating.done():
             # Left to finish: it is the space's, which the run's end or aclose() removes.
-            raise _not_ready()
+            raise _not_ready(self._manager.setup_seconds)
         return await through(creating)
 
     async def reattach(self, workspace_id: str) -> bool:
@@ -410,15 +410,15 @@ class RunWorkspace:
         handle = found[0]
         handle = WorkspaceHandle(workspace_id=handle.workspace_id, spec=self.spec, labels=handle.labels)
         try:
-            async with asyncio.timeout(SETUP_SECONDS):  # pre-review F5-1: bounded, as ensure() is
+            async with asyncio.timeout(self._manager.setup_seconds):  # pre-review F5-1: bounded, as ensure() is
                 took = await self._manager.slots.take(self._waiting, space)
         except TimeoutError:
-            raise _not_ready() from None
+            raise _not_ready(self._manager.setup_seconds) from None
         if not took:
             return False
         space.slot = True
         try:
-            await asyncio.wait_for(provider.start_egress(handle), SETUP_SECONDS)
+            await asyncio.wait_for(provider.start_egress(handle), self._manager.setup_seconds)
         except Exception:  # noqa: BLE001 - its proxy cannot run again: it is lost to this run
             space.slot = False
             self._manager.slots.give()
@@ -474,7 +474,8 @@ class RunWorkspace:
             # FR-175: through the checked transfer, bounded as setup is, before it is recorded or
             # runs anything; a workspace whose files did not land is removed, never used.
             try:
-                await asyncio.wait_for(provider.import_(handle, files_tar(self.spec.files)), SETUP_SECONDS)
+                await asyncio.wait_for(provider.import_(handle, files_tar(self.spec.files)),
+                                       self._manager.setup_seconds)
             except Exception as exc:  # noqa: BLE001 - a provider's failure, named by class only
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(provider.remove(handle), _REMOVE_SECONDS)
@@ -738,6 +739,9 @@ class WorkspaceManager:
 
     def __init__(self, provider: WorkspaceProvider, store: Callable[[], Any], max_concurrent: int) -> None:
         self.provider = provider
+        # FR-227 (M71, P6-D57): a provider may name its own setup bound; a VM boots slower than a
+        # container starts. Read once.
+        self.setup_seconds = float(getattr(provider, "setup_seconds", SETUP_SECONDS))
         self.store = store
         self.max_concurrent = max_concurrent
         # FR-151: who owns this Runner's workspaces, reaped by once that process is gone, and
@@ -980,9 +984,9 @@ class WorkspaceManager:
                   "agentsdk.runner": self.runner_id}
         try:
             self.refuse_if_closed()
-            handle = await asyncio.wait_for(provider.create(spec, labels), SETUP_SECONDS)
+            handle = await asyncio.wait_for(provider.create(spec, labels), self.setup_seconds)
             if files:
-                await asyncio.wait_for(provider.import_(handle, files_tar(files)), SETUP_SECONDS)
+                await asyncio.wait_for(provider.import_(handle, files_tar(files)), self.setup_seconds)
             # Bounded: its connection's start is (connect_timeout, M33's every-wait rule).
             writing = asyncio.ensure_future(_stored(self.store().record_workspace, WorkspaceRecord(
                 workspace_id=handle.workspace_id, tenant_id=tenant_id, project_id=project_id, run_id=None,
