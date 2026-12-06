@@ -1,0 +1,22 @@
+{
+  "task": "M72-vm-tools",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_vm_workspace.py -q -p no:cacheprovider",
+  "started_at": "2026-12-05T18:15:01.375Z",
+  "observed_at": "2026-12-05T18:15:53.182Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "...............                                                          [100%]\r\n15 passed, 7 deselected in 51.00s\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "4918602836573cbe0d6c97e6d60516cb5c87b0a0",
+    "dirty": true
+  },
+  "source_hash": "5b1274809e8073d16d006dbe9933701bcd16b5d3045b3879f67054ccafa236f7",
+  "environment": {
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "5c613d6f298e3527a973f1dbfb307cbb17539cb934a4c29078020363f951df68"
+}

@@ -10,20 +10,24 @@ Run it
   python scripts/34_sandboxed_tools.py             # live: gateway + PostgreSQL + Docker
   python scripts/34_sandboxed_tools.py --offline   # in memory, scripted model, FakeProvider
   python scripts/34_sandboxed_tools.py --scripted  # in memory, scripted model, Docker
+  python scripts/34_sandboxed_tools.py --provider virtualbox [--scripted]  # each workspace a VM (FR-229)
 
 Live and --scripted need Docker running and the image below on the host:
   docker pull python:3.12-alpine@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df
+or, with --provider virtualbox, the template scripts/vm/build_template.py builds.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from agentsdk import AgentSpec, Message, Role, RunConfig, RunStatus, Runner
 from agentsdk.events import EventType
@@ -34,7 +38,8 @@ from agentsdk.primitives import InstructionAuthority, TaintFlag, ToolCall, Trust
 from agentsdk.workspace import DockerProvider, FakeProvider, WorkspaceSpec
 
 TENANT, PROJECT = "example-tenant", "examples"
-IMAGE = "python@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df"
+DOCKER_IMAGE = "python@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df"
+IMAGE = DOCKER_IMAGE  # the chosen provider's: provider() sets it
 OPERATOR = PrincipalContext(agent_principal="example-34", user_principal="operator")
 PROGRAM = 'total = sum(n * n for n in range(1, 11))\nopen("out.txt", "w").write(f"{total}\\n")\n'
 TASK = ("In your workspace: write src/squares.py containing exactly this program:\n" + PROGRAM +
@@ -62,7 +67,17 @@ async def sleep(cmd) -> int:
     return 0
 
 
+_home = importlib.util.spec_from_file_location("vm_home", Path(__file__).resolve().parent / "vm" / "home.py")
+VM = importlib.util.module_from_spec(_home)  # where the VM template is
+_home.loader.exec_module(VM)
+
+
 def provider(name: str):
+    """The provider named, its image the one agent() gives its workspace."""
+    global IMAGE
+    IMAGE = VM.image() if name == "virtualbox" else DOCKER_IMAGE
+    if name == "virtualbox":
+        return VM.provider()
     return DockerProvider() if name == "docker" else FakeProvider(commands={"python": python, "sleep": sleep})
 
 
@@ -203,13 +218,14 @@ async def demonstrate(runner: Runner, model_id: str, *, live: bool, persisted: b
         return False
 
     try:
-        began_running = await asyncio.wait_for(command_started(), 120)
+        # A VM boots first: up to its provider's setup bound (FR-227).
+        began_running = await asyncio.wait_for(command_started(), 120 + getattr(chosen, "setup_seconds", 0))
     except asyncio.TimeoutError:
         began_running = False
     finally:
         approving.cancel()
     if began_running:
-        await asyncio.sleep(2.0)  # the command is under way: on Docker its container is running
+        await asyncio.sleep(2.0)  # the command is under way: on Docker its container is running, on a VM its unit
     cancelled.cancel()
     asked = time.monotonic()
     stopped = await cancelled.result()
@@ -266,8 +282,10 @@ def report(checks, live: bool) -> list[str]:
     return failed
 
 
-def docker_ready() -> str | None:
-    """Why this example cannot use Docker here, or None."""
+def ready(provider_name: str = "docker") -> str | None:
+    """Why this example cannot use the provider here, or None."""
+    if provider_name == "virtualbox":
+        return VM.ready()
     try:
         if subprocess.run(["docker", "version"], capture_output=True, timeout=30).returncode != 0:
             return "docker not running"
@@ -295,7 +313,7 @@ async def offline(store: str = "memory", provider_name: str = "fake"):
     return [(label, passed is True) for label, passed in checks]
 
 
-def live():
+def live(provider_name: str = "docker"):
     from dotenv import load_dotenv
 
     from agentsdk import Persistence
@@ -311,10 +329,10 @@ def live():
         client = OpenAICompatibleModelClient(base_url=settings.base_url, api_key=settings.api_key,
                                              model=settings.default_model)
         try:
-            docker = DockerProvider()
-            runner = Runner({"m": client}, workspace_provider=docker, persistence=persistence)
+            chosen = provider(provider_name)
+            runner = Runner({"m": client}, workspace_provider=chosen, persistence=persistence)
             checks, runs = await demonstrate(runner, f"m:{settings.default_model}", live=True, persisted=True,
-                                             provider_name="docker", chosen=docker)
+                                             provider_name=provider_name, chosen=chosen)
             print(f"\nrun ids (to remove the demo's rows): {' '.join(runs)}")
             return checks
         finally:
@@ -331,15 +349,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--offline", action="store_true", help="in memory, scripted model, FakeProvider")
-    mode.add_argument("--scripted", action="store_true", help="in memory, scripted model, Docker")
+    mode.add_argument("--scripted", action="store_true", help="in memory, scripted model, Docker or --provider")
+    parser.add_argument("--provider", choices=("docker", "virtualbox"), default="docker",
+                        help="live and --scripted: where each workspace runs")
     args = parser.parse_args()
-    if not args.offline and (why := docker_ready()) is not None:
+    if not args.offline and (why := ready(args.provider)) is not None:
         print(f"[SKIP] {why}")
         raise SystemExit(0)
     if args.offline or args.scripted:
-        checks = asyncio.run(offline(provider_name="fake" if args.offline else "docker"))
+        checks = asyncio.run(offline(provider_name="fake" if args.offline else args.provider))
     else:
-        checks = live()
+        checks = live(args.provider)
     failed = report(checks, live=not (args.offline or args.scripted))
     if failed:
         raise SystemExit(f"failed: {failed}")

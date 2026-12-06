@@ -145,12 +145,18 @@ async def postgres(dsn: str) -> list[tuple[str, bool | None, str | None]]:
                 decided_at = time.monotonic()
                 await decider.decide(tenant, "p-ex46", first.interruption.interruption_id, approve=True,
                                      principal=APPROVER)
-                second = await _pending(decider, tenant, run_id, timeout=15)
+                # The witness: the approved call's result in the store, which a reject never writes,
+                # timed to its arrival. Not to the run's next pause: that adds a model turn, and
+                # once took 5.5 s in the full suite while the call ran in time (M72).
+                ran = False
+                while not ran and time.monotonic() - decided_at < 15:
+                    ran = await asyncio.to_thread(_ran, dsn, run_id)
+                    if not ran:
+                        await asyncio.sleep(0.1)
                 took = time.monotonic() - decided_at
-                # The witness: the approved call's result in the store, which a reject never writes.
-                ran = second is not None and await asyncio.to_thread(_ran, dsn, run_id)
+                second = await _pending(decider, tenant, run_id, timeout=15)
                 checks.append((CHECKS[0], ran and took < 5,
-                               None if ran and took < 5 else f"next pause after {took:.1f} s, ran {ran}"))
+                               None if ran and took < 5 else f"its call's result after {took:.1f} s, ran {ran}"))
             else:
                 checks.append((CHECKS[0], None, f"no pause listed with a live owner: {first}"))
         except Exception as exc:  # noqa: BLE001 - a failed check, never a crash

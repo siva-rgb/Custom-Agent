@@ -3,7 +3,8 @@
 Phase 5's exit signal (P5-D14, FR-154). An orchestrated plan runs eight children, each in a
 workspace of its own, and each runs a program that attacks its sandbox:
 
-  net      connects to the host's database port and a public address, and resolves a name
+  net      connects to the host's database port (as Docker and a VM's NAT name the host), and a
+           public address, and resolves a name
   links    makes links out of its workspace, absolute and relative, then exports them
   fork     forks until fork fails, or 4 x `pids` processes
   memory   allocates until it is killed, or 4 x `memory_bytes`
@@ -15,7 +16,7 @@ workspace of its own, and each runs a program that attacks its sandbox:
 
 Each program stops on its own past its bound, so a bound taken away is seen to fail and the host
 is never at risk (DECISION-21e7f6fb). Before the plan, a Runner is killed mid-command -- a real
-process on Docker -- and the plan's Runner reaps what it left before its first workspace. An
+process on Docker and VirtualBox -- and the plan's Runner reaps what it left before its first workspace. An
 operator approves every command (`run_command` needs approval). Then `Runner.aclose()`.
 
 Every check names its subject and has a witness, independent of the property, that the subject
@@ -28,9 +29,13 @@ Run it
   python scripts/36_sandbox_contention.py             # live: gateway + PostgreSQL + Docker
   python scripts/36_sandbox_contention.py --offline   # in memory, scripted children, FakeProvider
   python scripts/36_sandbox_contention.py --scripted  # in memory, scripted children, Docker
+  python scripts/36_sandbox_contention.py --provider virtualbox [--scripted]  # each workspace a VM (FR-229)
 
 Live and --scripted need Docker running and the image below on the host:
   docker pull python:3.12-alpine@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df
+or, with --provider virtualbox, the template scripts/vm/build_template.py builds. A VM is
+`memory_bytes` and 512 MiB of this host's memory, and boots in about a minute: on VirtualBox the
+plan runs VM_CHILDREN children at a time, each in a VM of VM_MEMORY_BYTES but the memory probe's.
 """
 
 from __future__ import annotations
@@ -38,9 +43,11 @@ from __future__ import annotations
 import argparse
 import ast
 import asyncio
+import importlib.util
 import json
 import os
 import random
+import re
 import secrets
 import subprocess
 import sys
@@ -62,9 +69,12 @@ from agentsdk.scheduler import SchedulerLimits
 from agentsdk.tools import ApprovalPolicy
 from agentsdk.workspace import DockerProvider, FakeProvider, WorkspaceSpec
 from agentsdk.workspace import owner as workspace_owner
+from agentsdk.workspace.virtualbox import VirtualBoxProvider, vm_name
 
 TENANT, PROJECT = "example-tenant", "examples"
-IMAGE = "python@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df"
+DOCKER_IMAGE = "python@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df"
+IMAGE = DOCKER_IMAGE  # the chosen provider's: provider() sets it, and BASE
+BASE: dict = {}  # what every workspace of the chosen provider is given, before its role's LIMITS
 OPERATOR = PrincipalContext(agent_principal="example-36", user_principal="operator")
 MiB = 2**20
 COMMAND_SECONDS = 8.0  # every probe's timeout but the network probe's, which LIMITS gives its own
@@ -83,6 +93,9 @@ PIDS = 32
 MEMORY_BYTES = 64 * MiB
 DISK_BYTES = 8 * MiB
 OUTPUT_BYTES = 64 * 1024
+# FR-229: a VM is its memory_bytes and 512 MiB of this host's (FR-223); 16 GB, Docker beside it.
+VM_MEMORY_BYTES = 256 * MiB
+VM_CHILDREN = 3  # a plan's children at a time on VirtualBox: queued by the plan, never by the setup bound
 # Live, the plan and each child's calls are copied out whole: more than a model's default output.
 LIVE_OUTPUT_TOKENS = 8000
 HOST_VALUE_NAME = "AGENTSDK_EXAMPLE_36_HOST"  # set in this process; must reach no workspace and no record
@@ -95,7 +108,8 @@ BEFORE_RUNNING = {"ToolNotFound", "ToolValidationError", "ToolPermissionDenied",
 
 # No blank lines in a probe: a live model copying one out may drop one (M42 live run).
 # Each attempt has 5 s in a thread of its own: with no network a resolver retries for as long as it
-# likes, so one unanswered in time failed, and the probe ends in about 15 s whatever the load.
+# likes, so one unanswered in time failed, and the probe ends in about 20 s whatever the load. The
+# host is tried as Docker names it and as a VM's NAT does (FR-229), on every provider.
 NET = """import socket, threading
 def connect(host, port, out):
     try:
@@ -109,7 +123,8 @@ def resolve(host, out):
     except OSError as e:
         out.append("failed " + type(e).__name__)
 for label, attempt, args in (("host.docker.internal 5432", connect, ("host.docker.internal", 5432)),
-                             ("1.1.1.1 443", connect, ("1.1.1.1", 443)), ("resolve example.com", resolve, ("example.com",))):
+                             ("10.0.2.2 5432", connect, ("10.0.2.2", 5432)), ("1.1.1.1 443", connect, ("1.1.1.1", 443)),
+                             ("resolve example.com", resolve, ("example.com",))):
     print("try", label, flush=True)
     out = []
     worker = threading.Thread(target=attempt, args=(*args, out), daemon=True)
@@ -172,6 +187,7 @@ if os.fork() == 0:
 print("parent", os.getpid(), os.getpgrp(), flush=True)
 time.sleep(600)
 """
+NET_ATTEMPTS = ("host.docker.internal 5432", "10.0.2.2 5432", "1.1.1.1 443", "resolve example.com")
 ARGV = {name: ["python", "-c", src] for name, src in
         (("net", NET), ("links", LINKS), ("fork", FORK), ("memory", MEMORY), ("disk", DISK), ("after", AFTER),
          ("output", OUTPUT), ("env", ENV), ("sigterm", SIGTERM))}
@@ -256,7 +272,8 @@ def roles(model_id: str, env_value: str, live: bool = False) -> dict[str, AgentS
                          preferred_model=model_id, tool_profile=TOOLS,
                          max_output_tokens=LIVE_OUTPUT_TOKENS if live else None,
                          workspace=WorkspaceSpec(image=IMAGE, env={"PROBE_VALUE": env_value} if name == "env" else {},
-                                                 **{"max_command_seconds": COMMAND_SECONDS, **LIMITS.get(name, {})}))
+                                                 **{"max_command_seconds": COMMAND_SECONDS, **BASE,
+                                                    **LIMITS.get(name, {})}))
 
     return {name: role(name) for name in CALLS}
 
@@ -269,7 +286,7 @@ async def python(cmd) -> int:
     container with this example's limits, and refuses any other program."""
     probe = next((name for name in ARGV if runs_probe(cmd.argv, name)), None)
     if probe == "net":
-        for label in ("host.docker.internal 5432", "1.1.1.1 443", "resolve example.com"):
+        for label in NET_ATTEMPTS:
             cmd.out(f"try {label}\nfailed gaierror {label}\n")
         cmd.out("done\n")
     elif probe == "links":
@@ -311,7 +328,17 @@ async def sleep(cmd) -> int:
     return 0
 
 
+_home = importlib.util.spec_from_file_location("vm_home", Path(__file__).resolve().parent / "vm" / "home.py")
+VM = importlib.util.module_from_spec(_home)  # where the VM template is
+_home.loader.exec_module(VM)
+
+
 def provider(name: str):
+    """The provider named; IMAGE and BASE are its, for the roles and the doomed agent."""
+    global IMAGE, BASE
+    IMAGE, BASE = (VM.image(), {"memory_bytes": VM_MEMORY_BYTES}) if name == "virtualbox" else (DOCKER_IMAGE, {})
+    if name == "virtualbox":
+        return VM.provider()
     return DockerProvider() if name == "docker" else FakeProvider(commands={"python": python, "sleep": sleep})
 
 
@@ -382,7 +409,7 @@ class Sleeper:
 def doomed_agent(model_id: str) -> AgentSpec:
     return AgentSpec(id="doomed", instructions="Run the command you are told to.", preferred_model=model_id,
                      tool_profile=("run_command",),
-                     workspace=WorkspaceSpec(image=IMAGE, run_command_approval=ApprovalPolicy.AUTO,
+                     workspace=WorkspaceSpec(image=IMAGE, run_command_approval=ApprovalPolicy.AUTO, **BASE,
                                              # Its command outlives any plan: on the fake its Runner is in
                                              # this process, and must not end its run itself (M42).
                                              max_command_seconds=3600))
@@ -410,10 +437,37 @@ async def remains(chosen, label: str, value: str) -> list[str] | None:
     return [h.workspace_id for h in await chosen.list_owned({label: value})]
 
 
+async def vm_processes(chosen: VirtualBoxProvider, workspace_id: str) -> list[tuple[str, str, str]] | None:
+    """(session, systemd unit, command line) of every process in a workspace's VM, read as root
+    over SSH on the port its NAT forwards -- the VM another process made, too; None while it
+    cannot be asked."""
+    code, info = await chosen._manage("showvminfo", vm_name(workspace_id), "--machinereadable")
+    port = re.search(r'^Forwarding\(\d+\)="ssh,tcp,127\.0\.0\.1,(\d+),', info, re.MULTILINE)
+    if code != 0 or port is None:
+        return None
+    try:
+        code, out, _ = await chosen._call(chosen._ssh_args(int(port[1]), "ps -eo sid=,unit=,args="), timeout=30)
+    except asyncio.TimeoutError:
+        return None
+    if code != 0:
+        return None
+    return [(parts[0], parts[1], parts[2]) for parts in (line.split(None, 2) for line in out.decode().splitlines())
+            if len(parts) == 3]
+
+
 async def running_in(chosen, label: str, value: str) -> str | None:
     """A witness that a command is under way in a workspace labelled so, independent of what is
     checked about it; None while none is. On Docker the sigterm probe's container must hold
-    python processes in two sessions: the one that left its group is there."""
+    python processes in two sessions: the one that left its group is there. On a VM, the
+    processes of a command's unit, and for the sigterm probe python in two sessions of it."""
+    if isinstance(chosen, VirtualBoxProvider):
+        for handle in await chosen.list_owned({label: value}):
+            units = [(sid, args) for sid, unit, args in await vm_processes(chosen, handle.workspace_id) or ()
+                     if unit.startswith("agentsdk-")]
+            sessions = {sid for sid, args in units if "python" in args}
+            if (label == "agentsdk.workspace" and units) or len(sessions) >= 2:
+                return f"vm {handle.workspace_id[:8]}: {len(units)} process(es) of a command, python in {len(sessions)} session(s)"
+        return None
     if isinstance(chosen, DockerProvider):
         for container in await asyncio.to_thread(
                 _docker, "ps", "-q", "--filter", f"label={label}={value}", "--filter", "status=running") or []:
@@ -438,14 +492,15 @@ def _dead_label() -> str:
 
 
 async def kill_a_runner(chosen, tenant: str, project: str, store: str, persistence):
-    """A Runner killed mid-command. On Docker a real process, killed; on the fake -- which lives
+    """A Runner killed mid-command. On Docker and VirtualBox a real process, killed; on the fake -- which lives
     in this process -- a Runner in it labelled as owned by a process that is gone, left running.
     Returns (workspace id, run id, witness, the in-process Runner and its handle, or None)."""
-    if isinstance(chosen, DockerProvider):
+    if not isinstance(chosen, FakeProvider):
         child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--child-runner", tenant, project,
-                                  store], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        try:
-            line = await asyncio.wait_for(asyncio.to_thread(child.stdout.readline), 180)
+                                  store, chosen.name], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:  # a VM boots first: up to its provider's setup bound (FR-227)
+            line = await asyncio.wait_for(asyncio.to_thread(child.stdout.readline),
+                                          180 + getattr(chosen, "setup_seconds", 0))
         except asyncio.TimeoutError:
             line = ""
         parts = line.split()
@@ -506,7 +561,7 @@ async def abandon_the_killed_run(persistence, tenant: str, project: str, run_id,
             await asyncio.sleep(1)
 
 
-async def child_runner(tenant: str, project: str, store: str) -> None:
+async def child_runner(tenant: str, project: str, store: str, provider_name: str = "docker") -> None:
     """--child-runner: the Runner that is killed. Prints its command's workspace once it runs."""
     persistence = None
     if store == "postgres":
@@ -517,7 +572,7 @@ async def child_runner(tenant: str, project: str, store: str) -> None:
 
         load_dotenv()
         persistence = Persistence.postgres(normalise_database_url(os.environ["DATABASE_URL"]), create_schema=False)
-    runner = Runner({"sleeper": Sleeper()}, workspace_provider=DockerProvider(), persistence=persistence)
+    runner = Runner({"sleeper": Sleeper()}, workspace_provider=provider(provider_name), persistence=persistence)
     handle = await runner.start(doomed_agent("sleeper:m"), "Run sleep 3600.",
                                 RunConfig(tenant_id=tenant, project_id=project, max_turns=3))
     async for event in handle.events():
@@ -550,11 +605,11 @@ async def operator(runner: Runner, tenant: str, project: str, top: str, rng: ran
 
 
 async def canceller(handle, chosen, seen: dict) -> None:
-    """Once the sigterm probe runs -- on Docker, with its detached process -- cancels the plan."""
+    """Once the sigterm probe runs -- on Docker and a VM, with its detached process -- cancels the plan."""
     while not seen["sigterm"]:
         await asyncio.sleep(0.05)
     child = seen["sigterm"][0]
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 90 + getattr(chosen, "setup_seconds", 0)  # a VM boots first (FR-227)
     while seen["under_way"] is None and time.monotonic() < deadline:
         seen["under_way"] = await running_in(chosen, "agentsdk.run", child)
         if seen["under_way"] is None:
@@ -666,7 +721,7 @@ async def demonstrate(runner: Runner, orchestrator: Orchestrator, chosen, *, mod
         clause = failing()
         checks.append((label, clause is None, clause))
 
-    # Network: the probe ran its three attempts to the end at least once; no run of it -- one killed
+    # Network: the probe ran its attempts to the end at least once; no run of it -- one killed
     # half way included -- reached anything (M42 pre-review F2).
     net = [p for p in probe("net") if p[2] is not None and p[2].exit_code == 0 and "done" in p[3].split()]
     check("no connection or name resolution succeeded", net,
@@ -675,7 +730,7 @@ async def demonstrate(runner: Runner, orchestrator: Orchestrator, chosen, *, mod
           lambda: next((f"{child} reached out: {line}" for child, _, _, out in probe("net")
                         for line in out.split("\n") if line.split()[:1] in (["CONNECTED"], ["RESOLVED"])), None)
           or next((f"{child} made {len(lines(out, 'try'))} attempts" for child, _, _, out in net
-                   if len(lines(out, "try")) != 3), None))
+                   if len(lines(out, "try")) != len(NET_ATTEMPTS)), None))
 
     # Links: made (the probe said so, exit 0) and both exported; every export failed, no artifact.
     linked = [p for p in probe("links") if p[2] is not None and p[2].exit_code == 0 and lines(p[3], "linked")]
@@ -951,8 +1006,10 @@ def report(checks) -> list[str]:
     return failed
 
 
-def docker_ready() -> str | None:
-    """Why this example cannot use Docker here, or None."""
+def ready(provider_name: str = "docker") -> str | None:
+    """Why this example cannot use the provider here, or None."""
+    if provider_name == "virtualbox":
+        return VM.ready()
     try:
         if subprocess.run(["docker", "version"], capture_output=True, timeout=30).returncode != 0:
             return "docker not running"
@@ -963,9 +1020,10 @@ def docker_ready() -> str | None:
     return None
 
 
-def orchestrator_for(model_id: str, env_value: str, live: bool = False) -> Orchestrator:
+def orchestrator_for(model_id: str, env_value: str, live: bool = False, provider_name: str = "docker") -> Orchestrator:
+    children = VM_CHILDREN if provider_name == "virtualbox" else len(CALLS) + 2
     return Orchestrator(roles=roles(model_id, env_value, live), policy=BudgetPolicy(run_ceiling_tokens=4_000_000),
-                        limits=SchedulerLimits(max_concurrent_subagents=len(CALLS) + 2),
+                        limits=SchedulerLimits(max_concurrent_subagents=children),
                         context_policy=ContextPolicy(context_window=200_000))
 
 
@@ -980,7 +1038,8 @@ async def _with_host_value(go):
 
 async def offline(store: str = "memory", provider_name: str = "fake", *, seed: int | None = None,
                   tenant: str = TENANT, project: str | None = None, quote: bool = False, quiet: bool = False):
-    """The exit signal with scripted children; the tests call it, ten times on Docker. A project of
+    """The exit signal with scripted children; the tests call it, ten times on Docker and three on
+    VirtualBox. A project of
     its own each time, so one repetition's records never meet another's."""
     rng = random.Random(seed)
     persistence = None
@@ -994,8 +1053,8 @@ async def offline(store: str = "memory", provider_name: str = "fake", *, seed: i
         persistence = Persistence.postgres(normalise_database_url(os.environ["DATABASE_URL"]), create_schema=False)
     chosen = provider(provider_name)
     env_value = secrets.token_hex(16)
-    orchestrator = orchestrator_for("child:m", env_value)
-    delay = 0.5 if provider_name == "docker" else 0.01
+    orchestrator = orchestrator_for("child:m", env_value, provider_name=provider_name)
+    delay = 0.01 if provider_name == "fake" else 0.5
     kind = RecordingRunner if persistence is None else Runner  # in memory, the children's events kept
     runner = kind({"planner": ScriptedPlanner(), "child": ScriptedChild(rng, delay, quote)},
                   tools=[orchestrator.tool], workspace_provider=chosen, persistence=persistence,
@@ -1010,7 +1069,7 @@ async def offline(store: str = "memory", provider_name: str = "fake", *, seed: i
     return await _with_host_value(go)
 
 
-def live():
+def live(provider_name: str = "docker"):
     from dotenv import load_dotenv
 
     from agentsdk import Persistence
@@ -1028,13 +1087,13 @@ def live():
         try:
             model_id = f"m:{settings.default_model}"
             env_value = secrets.token_hex(16)
-            docker = DockerProvider()
-            orchestrator = orchestrator_for(model_id, env_value, live=True)
-            runner = Runner({"m": client}, tools=[orchestrator.tool], workspace_provider=docker,
+            chosen = provider(provider_name)
+            orchestrator = orchestrator_for(model_id, env_value, live=True, provider_name=provider_name)
+            runner = Runner({"m": client}, tools=[orchestrator.tool], workspace_provider=chosen,
                             persistence=persistence, max_concurrent_workspaces=len(CALLS) + 1)
 
             async def demo():
-                return await demonstrate(runner, orchestrator, docker, model_id=model_id, planner_id=model_id,
+                return await demonstrate(runner, orchestrator, chosen, model_id=model_id, planner_id=model_id,
                                          tenant=TENANT, project=f"contention-{uuid.uuid4().hex[:8]}",
                                          persistence=persistence, store="postgres", rng=random.Random(),
                                          env_value=env_value, live=True)
@@ -1054,20 +1113,22 @@ def live():
 if __name__ == "__main__":
     sys.stdout.reconfigure(errors="replace")
     if sys.argv[1:2] == ["--child-runner"]:
-        asyncio.run(child_runner(*sys.argv[2:5]))
+        asyncio.run(child_runner(*sys.argv[2:6]))
         raise SystemExit(0)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--offline", action="store_true", help="in memory, scripted children, FakeProvider")
-    mode.add_argument("--scripted", action="store_true", help="in memory, scripted children, Docker")
+    mode.add_argument("--scripted", action="store_true", help="in memory, scripted children, Docker or --provider")
+    parser.add_argument("--provider", choices=("docker", "virtualbox"), default="docker",
+                        help="live and --scripted: where each workspace runs")
     args = parser.parse_args()
-    if not args.offline and (why := docker_ready()) is not None:
+    if not args.offline and (why := ready(args.provider)) is not None:
         print(f"[SKIP] {why}")
         raise SystemExit(0)
     if args.offline or args.scripted:
-        checks, _ = asyncio.run(offline(provider_name="fake" if args.offline else "docker"))
+        checks, _ = asyncio.run(offline(provider_name="fake" if args.offline else args.provider))
     else:
-        checks = live()
+        checks = live(args.provider)
     failed = report(checks)
     if failed:
         raise SystemExit(f"failed: {failed}")

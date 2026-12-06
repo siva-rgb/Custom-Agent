@@ -53,6 +53,8 @@ _HEADROOM = 512 * 2**20  # the VM's own memory beside a command's `memory_bytes`
 _CLI_SECONDS = 60.0
 _KILL_SECONDS = 8.0  # inside the manager's 10 s bound, as DockerProvider's
 _SSH_TRY_SECONDS = 15.0
+_BOOT_SECONDS = 150.0  # one boot's wait for SSH; two of them fill SETUP_SECONDS
+_BOOTS = 2
 _BACKSTOP_SECONDS = 30  # a unit's RuntimeMaxSec past its timeout: it ends even if the host is gone
 _STATE = "/run/agentsdk"  # root-only, inside the VM: env files, results, the post-stop script
 _BLOCK = 4096  # what `du` counts an empty /workspace as: the folder itself
@@ -211,6 +213,17 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
+def _sweep(machines: Path) -> None:
+    """Every clone's folder in `machines` holding nothing but logs. A removed VM's launcher writes
+    VBoxHardening.log again as it exits, under load after the removal (M72: 49 folders in one run),
+    so a removal takes those an earlier one left too. A folder with anything else -- settings, a
+    disk, or nothing yet, as another process's clone begins -- is never touched."""
+    for folder in machines.glob("agentsdk-ws-*"):
+        files = [p for p in folder.rglob("*") if p.is_file()]
+        if files and all(p.parent == folder / "Logs" for p in files):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def _vboxmanage() -> str | None:
     found = shutil.which("VBoxManage")
     if found:
@@ -264,6 +277,7 @@ class VirtualBoxProvider:
         self._ssh_name = ssh
         self._spaces: dict[str, _Space] = {}
         self._cloning = asyncio.Lock()
+        self._starting = asyncio.Lock()
 
     # --- subprocesses ----------------------------------------------------------------------------
 
@@ -359,24 +373,21 @@ class VirtualBoxProvider:
         handle = WorkspaceHandle(workspace_id=workspace_id, spec=spec, labels=MappingProxyType(labels))
         name = vm_name(workspace_id)
         try:
-            async with self._cloning:
-                # The template is locked while one clone is made; another process's clone is waited
-                # out by trying again.
-                for attempt in range(_REMOVE_ATTEMPTS):
-                    code, out = await self._manage(*clone_args(self._template, name))
-                    if code == 0:
-                        break
-                    await asyncio.sleep(1.0 * (attempt + 1))
-            if code != 0:
-                raise WorkspaceUnavailable(f"VBoxManage could not clone the template (exit {code})")
-            # Labelled before it starts, so reaping finds it from here on (P6-D56).
-            await self._checked("setextradata", name, LABELS_KEY, json.dumps(labels, sort_keys=True))
-            port = _free_port()
-            await self._checked("modifyvm", name, *settings_args(spec, port))
-            await self._checked("startvm", name, "--type", "headless")
-            space = _Space(handle, port)
-            self._spaces[workspace_id] = space
-            await self._answering(space)
+            for boot in range(_BOOTS):
+                space = _Space(handle, await self._started(spec, name, labels))
+                self._spaces[workspace_id] = space
+                try:
+                    # A guest can freeze while it boots (M72: one boot in about sixty, its heartbeat
+                    # flatlined at 52 s), and nothing then ends the wait: it is bounded, and a
+                    # fresh clone is booted once more.
+                    await asyncio.wait_for(self._answering(space), _BOOT_SECONDS)
+                    break
+                except TimeoutError:
+                    if boot == _BOOTS - 1:  # the last one is destroyed below
+                        raise WorkspaceUnavailable(f"the VM did not answer over SSH within "
+                                                   f"{_BOOT_SECONDS:.0f} s, {_BOOTS} times") from None
+                    self._spaces.pop(workspace_id, None)
+                    await through(self._destroy(name))
         except BaseException:
             # Destroyed from the clone's first moment, so a half-made, unlabelled one -- which
             # reaping cannot find -- goes too; one never made is "not found", and that is done (F6).
@@ -384,6 +395,30 @@ class VirtualBoxProvider:
             await through(self._destroy(name))
             raise
         return handle
+
+    async def _started(self, spec: WorkspaceSpec, name: str, labels: Mapping[str, str]) -> int:
+        """The template cloned, labelled, sized and powered on as `name`; its SSH port."""
+        async with self._cloning:
+            # The template is locked while one clone is made; another process's clone is waited
+            # out by trying again.
+            for attempt in range(_REMOVE_ATTEMPTS):
+                code, out = await self._manage(*clone_args(self._template, name))
+                if code == 0:
+                    break
+                await asyncio.sleep(1.0 * (attempt + 1))
+        if code != 0:
+            raise WorkspaceUnavailable(f"VBoxManage could not clone the template (exit {code})")
+        # Labelled before it starts, so reaping finds it from here on (P6-D56).
+        await self._checked("setextradata", name, LABELS_KEY, json.dumps(labels, sort_keys=True))
+        port = _free_port()
+        await self._checked("modifyvm", name, *settings_args(spec, port))
+        # One VM powers on at a time: VirtualBox 7.0.8 under Hyper-V aborts a VM whose start
+        # overlaps another's (its VM.cpp assertion `RT_VALID_PTR(pVM)`, seen in M72 one start in
+        # three with three at once). startvm returns once the VM runs, past that window.
+        # ponytail: per provider; two processes starting VMs at once can still meet it.
+        async with self._starting:
+            await self._checked("startvm", name, "--type", "headless")
+        return port
 
     async def _checked(self, *args: str) -> None:
         code, _ = await self._manage(*args)
@@ -407,11 +442,17 @@ class VirtualBoxProvider:
             await asyncio.sleep(1.0)
 
     async def _destroy(self, name: str) -> None:
-        """Powered off, then unregistered with its disk; tried again while its session lets go."""
+        """Powered off, then unregistered with its disk; tried again while its session lets go. Its
+        folder goes too: `--delete` leaves its logs, a folder per workspace on the host (M72)."""
         await self._manage("controlvm", name, "poweroff")
+        _, info = await self._manage("showvminfo", name, "--machinereadable")
+        found = re.search(r'^CfgFile="([^"]+)"', info, re.MULTILINE)  # its lines end in \r\n on Windows
+        folder = Path(found[1].replace("\\\\", "\\")).parent if found else None
         for attempt in range(_REMOVE_ATTEMPTS):
             code, out = await self._manage("unregistervm", name, "--delete")
             if code == 0:
+                if folder is not None and folder.name == name:  # a clone in the clones' folder
+                    await asyncio.to_thread(_sweep, folder.parent)
                 return
             if "Could not find a registered machine" in out:
                 return

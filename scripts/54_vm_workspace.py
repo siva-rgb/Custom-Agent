@@ -38,34 +38,17 @@ from agentsdk import Runner
 from agentsdk.workspace.virtualbox import PREFIX, VirtualBoxProvider, _vboxmanage
 
 HERE = Path(__file__).resolve().parent
-VM_HOME = Path(os.environ.get("AGENTSDK_VM_HOME") or Path.home() / ".agentsdk" / "vm")  # empty: the default
 
 
 def _load(name: str):
-    spec = importlib.util.spec_from_file_location(name.removesuffix(".py").replace("-", "_"), HERE / name)
+    spec = importlib.util.spec_from_file_location(Path(name).stem.replace("-", "_"), HERE / name)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
 EX33 = _load("33_docker_workspace.py")  # the agent, the scripted model, the operator and the checks
-
-
-def vm_ready() -> str | None:
-    """Why this example cannot use VirtualBox here, or None."""
-    if _vboxmanage() is None:
-        return "virtualbox not ready: VBoxManage not found"
-    if not (VM_HOME / "image.txt").exists() or not (VM_HOME / "id_ed25519").exists():
-        return "virtualbox not ready: no template (run scripts/vm/build_template.py)"
-    return None
-
-
-def image() -> str:
-    return (VM_HOME / "image.txt").read_text().strip()
-
-
-def vm_provider() -> VirtualBoxProvider:
-    return VirtualBoxProvider(image().partition("@")[0], VM_HOME / "id_ed25519")
+VM = _load("vm/home.py")  # where the template is
 
 
 def on_vm() -> None:
@@ -74,7 +57,7 @@ def on_vm() -> None:
 
     def agent(model_id: str):
         spec = shown(model_id)
-        return dataclasses.replace(spec, workspace=dataclasses.replace(spec.workspace, image=image()))
+        return dataclasses.replace(spec, workspace=dataclasses.replace(spec.workspace, image=VM.image()))
 
     EX33.agent = agent
 
@@ -115,7 +98,7 @@ async def hardening(vm: VirtualBoxProvider) -> list:
 async def offline(provider_name: str = "fake"):
     if provider_name == "virtualbox":
         on_vm()
-        chosen = vm_provider()
+        chosen = VM.provider()
     else:
         chosen = EX33.provider("fake")
     runner = Runner({"scripted": EX33.ScriptedModel()}, workspace_provider=chosen)
@@ -145,7 +128,7 @@ def live():
     async def go():
         client = OpenAICompatibleModelClient(base_url=settings.base_url, api_key=settings.api_key,
                                              model=settings.default_model)
-        vm = vm_provider()
+        vm = VM.provider()
         runner = Runner({"m": client}, workspace_provider=vm, persistence=persistence)
         try:
             checks, runs = await EX33.demonstrate(runner, f"m:{settings.default_model}", live=True, persisted=True,
@@ -169,7 +152,7 @@ if __name__ == "__main__":
     mode.add_argument("--offline", action="store_true", help="in memory, scripted model, FakeProvider")
     mode.add_argument("--scripted", action="store_true", help="in memory, scripted model, VirtualBox")
     args = parser.parse_args()
-    if not args.offline and (why := vm_ready()) is not None:
+    if not args.offline and (why := VM.ready()) is not None:
         print(f"[SKIP] {why}")
         raise SystemExit(0)
     if args.offline or args.scripted:

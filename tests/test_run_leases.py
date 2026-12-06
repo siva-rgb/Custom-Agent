@@ -197,6 +197,10 @@ async def test_a_run_holds_a_fresh_owner_and_a_lease_that_its_end_clears():
     gate = Gate()
     runner = runner_for("postgres", [gate.tool], Script([("hold", {}, "c1")]), lease_seconds=LEASE)
     first = await runner.run(AGENT, "go", config())
+    # The first run entered the gate too: cleared, or the wait below returns before the second run
+    # has a row (M72: the full suite read None once).
+    assert gate.ran == 1
+    gate.entered.clear()
     handle = await runner.start(AGENT, "go", config())
     assert await asyncio.to_thread(gate.entered.wait, 15)
     status, owner, expires, now = await asyncio.to_thread(row, handle.run_id)

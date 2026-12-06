@@ -103,6 +103,7 @@ runcmd:
   - [mkdir, -p, /workspace]
   - [chown, "1500:1500", /workspace]
   - [chmod, "0755", /workspace]
+  - [ln, -sf, /usr/bin/python3, /usr/local/bin/python]  # the examples' commands call python, as on Docker
   - [sh, -c, "systemctl mask {' '.join(MASKED)}"]
   - [sh, -c, "sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/' /etc/default/grub && update-grub"]
   - [touch, /etc/cloud/cloud-init.disabled]

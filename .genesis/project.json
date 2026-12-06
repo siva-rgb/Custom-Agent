@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-12-04T12:24:47.419Z"
+    "updated_at": "2026-12-06T03:02:17.949Z"
   },
   "policy": {
     "ponytail": "full",
@@ -23,11 +23,11 @@
     }
   },
   "lifecycle": {
-    "phase": "build",
-    "status": "active",
-    "active_task": "M72-vm-tools",
+    "phase": "verify",
+    "status": "ready",
+    "active_task": null,
     "blocker": null,
-    "next_action": "Run the task pre-flight."
+    "next_action": "Review completed work and choose the next bounded outcome."
   },
   "commands": {},
   "workflow": {
@@ -4923,6 +4923,22 @@
       "source": "M71 live tests and independent review F1, 2026-12-04",
       "tags": [],
       "recorded_at": "2026-12-04T08:18:44.588Z"
+    },
+    {
+      "id": "KNOWLEDGE-13269a0b",
+      "title": "VirtualBox 7.0.8 under Hyper-V: overlapping starts abort, guests can freeze at boot",
+      "text": "Measured in M72 on the dev laptop. Overlapping startvm calls aborted one VM in three when three started at once (VBox.log assertion RT_VALID_PTR(pVM) in VM.cpp vmR3CreateU; Windows shows a Breakpoint 0x80000003 dialog, OK is safe), so VirtualBoxProvider starts one VM at a time. About one boot in sixty froze 30 s in (heartbeat flatlined), so each boot waits at most 150 s for SSH and a frozen VM is replaced once by a fresh clone; without that bound the creation and the run end waited forever. The exiting VBoxHeadless launcher rewrites Logs/VBoxHardening.log after the folder is deleted, so each removal sweeps every agentsdk-ws-* folder holding only logs. VBoxManage output ends lines in CRLF: a MULTILINE regex anchored with $ after a quote never matches.",
+      "source": "M72 live runs 2026-12-04..06; agentsdk/workspace/virtualbox.py; tests/test_vm_provider.py",
+      "tags": [],
+      "recorded_at": "2026-12-06T03:02:17.776Z"
+    },
+    {
+      "id": "KNOWLEDGE-c6a08413",
+      "title": "Example 36 on VirtualBox: three children, 256 MiB each",
+      "text": "With Docker Desktop running the laptop has about 4.4 GB free of 15.6 GB, and a VM takes its memory_bytes plus 512 MiB headroom. Example 36 on VirtualBox therefore runs max_concurrent_subagents = 3 with memory_bytes 256 MiB per spec; workspace slot waits share the 300 s setup bound, so concurrency is limited by the plan scheduler, not by slots.",
+      "source": "M72; scripts/36_sandbox_contention.py",
+      "tags": [],
+      "recorded_at": "2026-12-06T03:02:17.948Z"
     }
   ],
   "tasks": [
@@ -9987,7 +10003,7 @@
     {
       "id": "M72-vm-tools",
       "outcome": "The workspace tools, plans and the hostile-code exit check run on VirtualBox VMs: examples 34 and 35 live, example 36's hostile plan passing every FR-154 check three times, the killed Runner's VMs reaped",
-      "state": "active",
+      "state": "done",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -10004,36 +10020,61 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_vm_workspace.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M72-vm-tools-unit.json",
+            "source_hash": "5b1274809e8073d16d006dbe9933701bcd16b5d3045b3879f67054ccafa236f7",
+            "hash": "5c613d6f298e3527a973f1dbfb307cbb17539cb934a4c29078020363f951df68",
+            "observed_at": "2026-12-05T18:15:53.182Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M72-vm-tools-regression.json",
+            "source_hash": "5b1274809e8073d16d006dbe9933701bcd16b5d3045b3879f67054ccafa236f7",
+            "hash": "4e24b5dd8570e373def2bc2ded323794c32b2f35ea59137c85efbc62529ff4c6",
+            "observed_at": "2026-12-05T21:09:28.131Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M72-vm-tools-docker.json",
+            "source_hash": "5b1274809e8073d16d006dbe9933701bcd16b5d3045b3879f67054ccafa236f7",
+            "hash": "d14d032815364872c4b53b77fda2bced67043f075cbef2d3e2f86a646811f4d1",
+            "observed_at": "2026-12-05T23:46:04.112Z"
+          }
         },
         {
           "id": "vm",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_vm_provider.py tests/test_vm_workspace.py -m vm -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M72-vm-tools-vm.json",
+            "source_hash": "5b1274809e8073d16d006dbe9933701bcd16b5d3045b3879f67054ccafa236f7",
+            "hash": "61ddcbadea7991b5c83b1815f731b9805354007968c4a25e3d968a9514d5f198",
+            "observed_at": "2026-12-06T00:51:51.700Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb",
+            "reason": "Owner approved after reviewing the M72 diff and the four passing gates (unit 15, regression 4584, docker 249, vm 29) on 2026-12-06",
+            "source_hash": "5b1274809e8073d16d006dbe9933701bcd16b5d3045b3879f67054ccafa236f7",
+            "observed_at": "2026-12-06T03:02:08.483Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -10042,7 +10083,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-12-04T05:34:54.763Z",
-      "updated_at": "2026-12-04T05:34:54.763Z"
+      "updated_at": "2026-12-06T03:02:08.858Z"
     }
   ],
   "learning_proposals": [],
@@ -12494,6 +12535,15 @@
       "task": "M71-vm-provider",
       "human": "siva-rgb",
       "reason": "Owner approved after gates unit, regression and vm passed on 3abb39f5df34; review findings F1-F11 and the removal regression fixed",
+      "revision": null
+    },
+    {
+      "id": "8609fa9d-9f1a-43df-92c0-5e66a6d1efe0",
+      "at": "2026-12-06T03:02:08.483Z",
+      "action": "approve",
+      "task": "M72-vm-tools",
+      "human": "siva-rgb",
+      "reason": "Owner approved after reviewing the M72 diff and the four passing gates (unit 15, regression 4584, docker 249, vm 29) on 2026-12-06",
       "revision": null
     }
   ],

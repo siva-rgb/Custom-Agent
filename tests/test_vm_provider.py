@@ -231,6 +231,99 @@ async def test_a_creation_that_fails_after_the_clone_removes_its_vm(tmp_path):
     assert provider._spaces == {}
 
 
+async def test_workspaces_created_at_once_power_their_vms_on_one_at_a_time(tmp_path):
+    """M72: VirtualBox 7.0.8 under Hyper-V aborted one start in three when three overlapped
+    (VM.cpp `RT_VALID_PTR(pVM)`); each startvm runs alone, and every creation still completes."""
+    stand = Stand([(["getextradata", "agentsdk/digest"], (0, f"Value: {DIGEST}\r\n".encode(), b""))])
+    starting, overlapped = [], []
+
+    async def call(args, **kw):
+        if "startvm" in args:
+            overlapped.append(len(starting))
+            starting.append(args)
+            await asyncio.sleep(0.05)
+            starting.remove(args)
+        return await stand(args, **kw)
+
+    provider = provider_with(stand, tmp_path)
+    provider._call = call
+    handles = await asyncio.gather(*(provider.create(spec(), {"agentsdk.workspace": f"w{n}"}) for n in range(3)))
+    assert overlapped == [0, 0, 0] and len(stand.named("startvm")) == 3
+    assert sorted(h.workspace_id for h in handles) == ["w0", "w1", "w2"]
+
+
+@pytest.mark.parametrize("folder_name, unregistered, gone", [
+    ("agentsdk-ws-w1", True, True),     # the clone's own folder, its logs in it: removed with it
+    ("agentsdk-ws-w1", False, False),   # never while the VM is still registered
+    ("somewhere-else", True, False),    # a folder not named for the clone is never touched
+])
+async def test_a_removed_vm_takes_its_folder_and_nothing_else(tmp_path, monkeypatch, folder_name, unregistered,
+                                                              gone):
+    """M72: `unregistervm --delete` left each clone's folder and its logs on the host."""
+    folder = tmp_path / folder_name
+    (folder / "Logs").mkdir(parents=True)
+    (folder / "Logs" / "VBox.log").write_text("log")
+    cfg = str(folder / "agentsdk-ws-w1.vbox").replace("\\", "\\\\")  # as --machinereadable escapes it
+    stand = Stand([(["showvminfo"], (0, f'name="agentsdk-ws-w1"\r\nCfgFile="{cfg}"\r\n'.encode(), b"")),
+                   (["unregistervm"], (0, b"", b"") if unregistered else (1, b"locked", b""))])
+    monkeypatch.setattr(vb, "_REMOVE_ATTEMPTS", 1)
+    provider = provider_with(stand, tmp_path)
+    if unregistered:
+        await provider._destroy("agentsdk-ws-w1")
+    else:
+        with pytest.raises(WorkspaceUnavailable):
+            await provider._destroy("agentsdk-ws-w1")
+    assert folder.exists() is not gone
+
+
+async def test_a_removal_takes_every_clone_folder_left_holding_only_logs(tmp_path):
+    """M72: a removed VM's launcher wrote VBoxHardening.log again as it exited, after the folder
+    went; 49 were left in one run. Each removal takes those; nothing holding more is touched."""
+    def folder(name, *files):
+        (tmp_path / name).mkdir()
+        for f in files:
+            (tmp_path / name / f).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name / f).write_text("x")
+        return tmp_path / name
+
+    own = folder("agentsdk-ws-w1", "Logs/VBox.log")
+    left = folder("agentsdk-ws-old", "Logs/VBoxHardening.log")
+    kept = [folder("agentsdk-ws-live", "agentsdk-ws-live.vbox", "Logs/VBox.log"),  # a VM's settings
+            folder("agentsdk-ws-cloning"),                                       # a clone beginning
+            folder("Ubuntu 22.04", "Logs/VBoxHardening.log")]                    # not a clone
+    cfg = str(own / "agentsdk-ws-w1.vbox").replace("\\", "\\\\")
+    stand = Stand([(["showvminfo"], (0, f'CfgFile="{cfg}"\r\n'.encode(), b""))])  # as VBoxManage writes it
+    await provider_with(stand, tmp_path)._destroy("agentsdk-ws-w1")
+    assert (own.exists(), left.exists(), [k.exists() for k in kept]) == (False, False, [True, True, True])
+
+
+@pytest.mark.parametrize("frozen, made", [(1, True), (2, False)])
+async def test_a_vm_frozen_while_it_boots_is_replaced_once_and_creation_always_ends(tmp_path, monkeypatch,
+                                                                                   frozen, made):
+    """M72: a guest froze 30 s into its boot and never answered SSH; the creation waited an hour
+    and with it the run's end. Each boot is bounded, a frozen one destroyed, one fresh clone tried."""
+    stand = Stand([(["getextradata", "agentsdk/digest"], (0, f"Value: {DIGEST}\r\n".encode(), b""))])
+
+    async def call(args, **kw):
+        if "true" in args and len(stand.named("startvm")) <= frozen:
+            await asyncio.Event().wait()  # no answer, ever
+        return await stand(args, **kw)
+
+    provider = provider_with(stand, tmp_path)
+    provider._call = call
+    monkeypatch.setattr(vb, "_BOOT_SECONDS", 0.2)
+    creating = provider.create(spec(), {"agentsdk.workspace": "w-boot"})
+    if made:
+        handle = await asyncio.wait_for(creating, 5)
+        assert handle.workspace_id in provider._spaces
+    else:
+        with pytest.raises(WorkspaceUnavailable) as raised:
+            await asyncio.wait_for(creating, 5)
+        assert str(raised.value) == "the VM did not answer over SSH within 0 s, 2 times"
+        assert provider._spaces == {}
+    assert (len(stand.named("clonevm")), len(stand.named("unregistervm"))) == (min(frozen + 1, 2), frozen)
+
+
 async def test_a_creation_cancelled_while_it_clones_removes_the_half_made_vm(tmp_path):
     """F6: VBoxManage killed mid-clone may leave a registered VM with no labels, which reaping
     never finds: it is destroyed all the same."""

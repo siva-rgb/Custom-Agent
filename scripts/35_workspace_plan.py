@@ -15,9 +15,11 @@ Run it
   python scripts/35_workspace_plan.py             # live: gateway + PostgreSQL + Docker
   python scripts/35_workspace_plan.py --offline   # in memory, scripted models, FakeProvider
   python scripts/35_workspace_plan.py --scripted  # in memory, scripted models, Docker
+  python scripts/35_workspace_plan.py --provider virtualbox [--scripted]  # each workspace a VM (FR-229)
 
 Live and --scripted need Docker running and the image below on the host:
   docker pull python:3.12-alpine@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df
+or, with --provider virtualbox, the template scripts/vm/build_template.py builds.
 """
 
 from __future__ import annotations
@@ -25,10 +27,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import importlib.util
 import io
 import json
 import os
 import sys
+from pathlib import Path
 
 from agentsdk import AgentSpec, Message, Role, RunConfig, RunStatus, Runner
 from agentsdk.budget import BudgetPolicy
@@ -42,7 +46,8 @@ from agentsdk.tools import ApprovalPolicy
 from agentsdk.workspace import DockerProvider, FakeProvider, WorkspaceSpec
 
 TENANT, PROJECT = "example-tenant", "examples"
-IMAGE = "python@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df"
+DOCKER_IMAGE = "python@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df"
+IMAGE = DOCKER_IMAGE  # the chosen provider's: provider() sets it
 DATA = "item,n\napples,3\npears,4\nplums,5\n"
 PROGRAM = ("import csv\n"
            "total = sum(int(row['n']) for row in csv.DictReader(open('data.csv')))\n"
@@ -79,7 +84,17 @@ async def python(cmd) -> int:
     return 0
 
 
+_home = importlib.util.spec_from_file_location("vm_home", Path(__file__).resolve().parent / "vm" / "home.py")
+VM = importlib.util.module_from_spec(_home)  # where the VM template is
+_home.loader.exec_module(VM)
+
+
 def provider(name: str):
+    """The provider named, its image the one roles() give their workspaces."""
+    global IMAGE
+    IMAGE = VM.image() if name == "virtualbox" else DOCKER_IMAGE
+    if name == "virtualbox":
+        return VM.provider()
     return DockerProvider() if name == "docker" else FakeProvider(commands={"python": python})
 
 
@@ -254,9 +269,12 @@ def report(checks) -> list[str]:
     return failed
 
 
-def docker_ready() -> str | None:
-    """Why this example cannot use Docker here, or None."""
+def ready(provider_name: str = "docker") -> str | None:
+    """Why this example cannot use the provider here, or None."""
     import subprocess
+
+    if provider_name == "virtualbox":
+        return VM.ready()
 
     try:
         if subprocess.run(["docker", "version"], capture_output=True, timeout=30).returncode != 0:
@@ -285,7 +303,7 @@ async def offline(persistence=None, provider_name: str = "fake", *, tenant: str 
     return [(label, passed is True) for label, passed in checks]
 
 
-def live():
+def live(provider_name: str = "docker"):
     from dotenv import load_dotenv
 
     from agentsdk import Persistence
@@ -301,12 +319,12 @@ def live():
         client = OpenAICompatibleModelClient(base_url=settings.base_url, api_key=settings.api_key,
                                              model=settings.default_model)
         try:
-            docker = DockerProvider()
+            chosen = provider(provider_name)
             model_id = f"m:{settings.default_model}"
             orchestrator = orchestrator_for(model_id)
-            runner = Runner({"m": client}, tools=[orchestrator.tool], workspace_provider=docker,
+            runner = Runner({"m": client}, tools=[orchestrator.tool], workspace_provider=chosen,
                             persistence=persistence)
-            checks, runs = await demonstrate(runner, orchestrator, model_id, docker, tenant=TENANT, project=PROJECT,
+            checks, runs = await demonstrate(runner, orchestrator, model_id, chosen, tenant=TENANT, project=PROJECT,
                                              live=True)
             print(f"\nrun ids (to remove the demo's rows, children included by parent): {' '.join(runs)}")
             return checks
@@ -324,15 +342,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--offline", action="store_true", help="in memory, scripted models, FakeProvider")
-    mode.add_argument("--scripted", action="store_true", help="in memory, scripted models, Docker")
+    mode.add_argument("--scripted", action="store_true", help="in memory, scripted models, Docker or --provider")
+    parser.add_argument("--provider", choices=("docker", "virtualbox"), default="docker",
+                        help="live and --scripted: where each workspace runs")
     args = parser.parse_args()
-    if not args.offline and (why := docker_ready()) is not None:
+    if not args.offline and (why := ready(args.provider)) is not None:
         print(f"[SKIP] {why}")
         raise SystemExit(0)
     if args.offline or args.scripted:
-        checks = asyncio.run(offline(provider_name="fake" if args.offline else "docker"))
+        checks = asyncio.run(offline(provider_name="fake" if args.offline else args.provider))
     else:
-        checks = live()
+        checks = live(args.provider)
     failed = report(checks)
     if failed:
         raise SystemExit(f"failed: {failed}")
