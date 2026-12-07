@@ -4,7 +4,7 @@
 
 - workflow: new-product
 - phase: verify
-- plan approval: siva-rgb at 2026-12-04T05:38:34.290Z
+- plan approval: siva-rgb at 2026-12-06T03:27:54.102Z
 
 ## Tasks
 
@@ -630,5 +630,13 @@
 - requirements: FR-229, NFR-71, AC-129
 - scope: not bounded
 - gates: unit: .venv\Scripts\python.exe -m pytest tests/test_vm_workspace.py -q -p no:cacheprovider, regression: .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider, docker: .venv\Scripts\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py -m docker -q -p no:cacheprovider, vm: .venv\Scripts\python.exe -m pytest tests/test_vm_provider.py tests/test_vm_workspace.py -m vm -q -p no:cacheprovider, independent-review: pass
+- next: Run the task pre-flight.
+
+### M73-vm-egress — A VM workspace reaches out by allow list: the egress proxy inside the VM, each command reaching only it, every connection recorded, example 38 holding every check on VirtualBox
+
+- state/risk: done / high
+- requirements: FR-230, FR-231, FR-232, FR-233, NFR-71, AC-130
+- scope: not bounded
+- gates: unit: .venv\Scripts\python.exe -m pytest tests/test_vm_egress.py tests/test_egress.py -q -p no:cacheprovider, regression: .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider, docker: .venv\Scripts\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py -m docker -q -p no:cacheprovider, vm: .venv\Scripts\python.exe -m pytest tests/test_vm_provider.py tests/test_vm_workspace.py tests/test_vm_egress.py -m vm -q -p no:cacheprovider, independent-review: pass
 - next: Run the task pre-flight.
 

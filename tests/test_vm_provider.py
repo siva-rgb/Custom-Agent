@@ -172,12 +172,10 @@ def provider_with(stand, tmp_path) -> VirtualBoxProvider:
     return provider
 
 
-async def test_what_m73_and_m74_bring_is_refused_by_name(tmp_path):
+async def test_what_m74_brings_is_refused_by_name(tmp_path):
+    """FR-226; its egress refusal lifted at M73 (FR-232), tested in tests/test_vm_egress.py."""
     stand = Stand()
     provider = provider_with(stand, tmp_path)
-    with pytest.raises(WorkspaceUnavailable) as raised:
-        await provider.create(spec(egress=("example.com:443",)), {})
-    assert str(raised.value) == "egress: not supported by virtualbox until M73"
     with pytest.raises(WorkspaceUnavailable) as raised:
         await provider.create(spec(from_snapshot="s1"), {})
     assert str(raised.value) == "snapshots: not supported by virtualbox until M74"
@@ -188,9 +186,6 @@ async def test_what_m73_and_m74_bring_is_refused_by_name(tmp_path):
             await call
         assert "until M74" in str(raised.value)
     assert await provider.list_snapshots({}) == []
-    with pytest.raises(WorkspaceUnavailable) as raised:
-        await provider.start_egress(vb.WorkspaceHandle("w", spec(egress=("example.com:443",))))
-    assert "until M73" in str(raised.value)
     assert stand.calls == [], "a refusal reached VirtualBox"
 
 

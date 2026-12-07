@@ -473,7 +473,7 @@ async def _main(config: dict) -> None:
                   idle_seconds=config.get("idle_seconds", IDLE_SECONDS),
                   max_connections=config.get("max_connections", MAX_CONNECTIONS))
     # Its workspace's network alone: nothing on the bridge reaches it (F5).
-    address = _own_address(config["subnet"]) if config.get("subnet") else "0.0.0.0"
+    address = config.get("listen") or (_own_address(config["subnet"]) if config.get("subnet") else "0.0.0.0")
     server = await proxy.serve(address, config.get("port", PORT))
     stop = asyncio.Event()
     try:

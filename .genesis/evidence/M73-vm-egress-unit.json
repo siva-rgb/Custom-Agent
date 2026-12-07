@@ -1,0 +1,22 @@
+{
+  "task": "M73-vm-egress",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_vm_egress.py tests/test_egress.py -q -p no:cacheprovider",
+  "started_at": "2026-12-06T15:28:12.141Z",
+  "observed_at": "2026-12-06T15:29:00.635Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "........................................................................ [ 38%]\r\n........................................................................ [ 77%]\r\n..........................................                               [100%]\r\n186 passed, 32 deselected in 47.36s\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "0c4686d1b36697b397747b453b95535cfc26e59c",
+    "dirty": true
+  },
+  "source_hash": "44bd767c19619e02eec503f2064e3af7a2f6e8addc188a43c654429cdcc524ae",
+  "environment": {
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "e4159f3b8cc432034be46d0988130948606cb01b4c774fbf199bc616cc1caec5"
+}

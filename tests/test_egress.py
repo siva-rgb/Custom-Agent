@@ -1957,6 +1957,38 @@ async def test_on_docker_r2_a_proxy_stopped_under_an_undecided_connection_report
 
 
 @pytest.mark.docker
+async def test_on_docker_m73_a_slow_proxy_stop_still_reports_an_undecided_connection_stopped(monkeypatch):
+    """M73: the test above failed now and then as `malformed`: its command was killed before its
+    proxy was asked to stop. A stop held 3 s widens that window; the kill now waits for it."""
+    tenant = tenancy()
+    docker, handle = await _docker_space(tenant)
+    held, answer = [], docker._cli
+
+    async def cli(*args, **kwargs):
+        if args[:1] == ("stop",):
+            held.append(args)
+            await asyncio.sleep(3)
+        return await answer(*args, **kwargs)
+
+    monkeypatch.setattr(docker, "_cli", cli)
+    reports: list = []
+    docker.watch_egress(handle, reports.append)
+    holder = NL.join([
+        "import os, socket, time, urllib.parse",
+        "p = urllib.parse.urlsplit(os.environ['HTTPS_PROXY'])",
+        "s = socket.create_connection((p.hostname, p.port), timeout=10)",
+        "s.sendall(b'CONNECT exam')",
+        "time.sleep(600)",
+    ])
+    running = asyncio.ensure_future(docker.run(handle, ["python", "-c", holder], timeout=900))
+    await asyncio.sleep(5)
+    await docker.remove(handle)
+    await asyncio.wait({running}, timeout=60)
+    assert held, "the proxy's stop was never held"
+    assert [r["reason"] for r in reports if r["kind"] == "connection"] == ["stopped"], reports
+
+
+@pytest.mark.docker
 async def test_on_docker_r1_f2_with_no_egress_the_attempt_dials_a_live_address():
     """NFR-49's Docker check dials 1.1.1.1:443: a container with no isolation reaches it."""
     assert _bridge_reaches(tenancy(), "1.1.1.1") == "connected"

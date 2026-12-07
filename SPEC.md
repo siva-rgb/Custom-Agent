@@ -1925,7 +1925,8 @@ VirtualBox 7.0.8, Ubuntu 24.04 cloud image checked against Ubuntu's published SH
 - FR-225: **Files** (M71). `import_`, `export`, `list` and `size` move tar streams over SSH and read
   the workspace as `DockerProvider` does, through the same host-side checks (P5-D8, FR-143): regular
   files and directories only, the same bounds, the same errors.
-- FR-226: **Not yet** (M71, P6-D50). On `VirtualBoxProvider` a spec with `egress` fails the
+- FR-226: **Not yet** (M71, P6-D50; its egress refusal lifted by FR-232 at M73). On
+  `VirtualBoxProvider` a spec with `egress` fails the
   workspace `WorkspaceUnavailable("egress: not supported by virtualbox until M73")`; `snapshot`,
   `remove_snapshot` and a spec's `from_snapshot` raise it naming M74, and `list_snapshots` returns
   none; `stop_egress` and `start_egress` do nothing for a workspace without egress. A sandboxed MCP
@@ -1942,6 +1943,52 @@ VirtualBox 7.0.8, Ubuntu 24.04 cloud image checked against Ubuntu's published SH
   `--provider virtualbox`, where its host probe is `10.0.2.2:5432`, and every check FR-154 states
   holds on it, three times live as a test marked `vm`, a child `Runner` process killed mid-command
   and its VMs reaped by the next `Runner`.
+
+#### M73: egress on a VM
+
+**The study** (2026-12-06, a workspace VM from M72's template: Ubuntu 24.04, kernel 6.8, systemd
+255, nftables 1.0.9). The SDK's proxy program (FR-161), written into the VM over SSH's stdin and run
+by `python3` 3.12 as a transient unit with `DynamicUser=yes`, 64 MiB, 32 tasks and half a CPU,
+listened in 1.8 s, and its reports reached the host on the SSH session's stdout. A command unit
+without `PrivateNetwork`, with `IPAddressDeny=any` and `IPAddressAllow=127.0.0.1`, fetched
+`https://example.com` through it (`200`, its tunnel's bytes reported) and was refused an unlisted host
+(`403`, `not_listed`), while a direct connection to a public address, the host's `10.0.2.2:5432`, the
+NAT's DNS `10.0.2.3:53` and a name lookup all failed. The VM's own SSH server on `127.0.0.1:22`
+was still reachable under that unit filter alone; an `nftables` rule letting user `agent` (uid
+1500) reach only `127.0.0.1:3128` closed it, the rest unchanged. Passing the program on the SSH
+command line failed (the Windows side mangles its quotes), and a proxy unit outlives the SSH
+session that started it.
+
+| Decision | Choice (P6-D60 to P6-D63, 2026-12-06) |
+|---|---|
+| P6-D60 Where the proxy runs | Inside the workspace's own VM, as P5-D19 puts it inside the workspace's own image: FR-161's program unchanged but for one setting, the address it listens on, so on a VM it listens on `127.0.0.1` alone. It runs as the transient unit `agentsdk-proxy.service` with `DynamicUser=yes`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateDevices=yes`, `PrivateTmp=yes`, `MemoryMax=64M` and no swap, `TasksMax=32` and `CPUQuota=50%`, FR-160's fixed limits; its CPU is charged to no run. Not on the host: there a command would need a route to `10.0.2.2`, which is the host's loopback and so its database. |
+| P6-D61 A command with egress | Its unit drops `PrivateNetwork=yes` for `IPAddressDeny=any` and `IPAddressAllow=127.0.0.1`, every other P6-D54 property unchanged, and gets `HTTPS_PROXY` and `https_proxy` naming the proxy with its own token (DECISION-88dea779) through its root-only env file (P6-D55). Before the proxy starts, the VM gets an `nftables` table `agentsdk` whose output rule lets uid 1500 reach `127.0.0.1:3128` and drops every other packet it sends, IPv4 and IPv6. A command without egress keeps `PrivateNetwork=yes`. Declared: in the VM's network namespace a command with egress can reach abstract Unix sockets, which `PrivateNetwork` would hide. |
+| P6-D62 The proxy's lifetime | Started over one SSH session the provider keeps open, whose stdout carries the proxy's reports to the manager as `DockerProvider`'s attached output does (FR-162). Stopping it is `systemctl stop agentsdk-proxy` over a second session, so each tunnel reports its bytes before the first session ends. That session ending otherwise is the proxy's death (FR-160): the unit is stopped, `proxy_ended` recorded, and later commands refused. Starting it stops any unit a dead process left first. |
+| P6-D63 Process | Lighter, as P6-D59: one review round. M73's gates are unit, regression, Docker (FR-161's program gains a setting) and `vm`. |
+
+- FR-230: **The proxy on a VM** (M73, P6-D60, P6-D62). `VirtualBoxProvider.create` with a spec
+  naming `egress` writes the `nftables` table of P6-D61, writes FR-161's program to
+  `/run/agentsdk-proxy/proxy.py` over SSH's stdin, starts the proxy as P6-D60 states with the
+  spec's allow list and the provider's `max_connections`, and waits for its `listening` line within
+  the setup bound; a proxy that does not listen fails the workspace `WorkspaceUnavailable`, naming
+  why, and removes the VM. `watch_egress` passes each report with its token made a command id, as
+  FR-162 states, and FR-160's rules hold: a token names its command only while it runs, a proxy
+  that dies is recorded and its workspace refuses every later command, and its connection cap is
+  the provider's. FR-161's program takes an optional `listen` address; without it, it listens as before.
+- FR-231: **A command with egress** (M73, P6-D61). On a workspace with egress each command runs
+  as P6-D61 states. From inside it, only the proxy is reachable: a public address, the host's
+  `10.0.2.2`, the NAT's DNS `10.0.2.3`, the VM's own services on loopback and a name lookup all fail.
+- FR-232: **Stopping and starting egress** (M73, FR-193, FR-199). `stop_egress` kills the
+  workspace's commands and stops its proxy as P6-D62 states, keeping the VM; `start_egress` adopts a
+  running VM as M71's does and, when its spec has egress, starts its proxy again as FR-230 states.
+  FR-226 no longer refuses `egress`.
+- FR-233: **Example 38 on a VM** (M73). `scripts/38_egress.py` takes `--provider virtualbox`.
+  Every check FR-163 states holds on it, the host check probing `10.0.2.2:5432` and the gateway
+  check `10.0.2.3`, and it adds one: the VM's SSH server on `127.0.0.1:22` is unreachable. Each check
+  that fails inside has its control, run as root in the VM outside any command's unit: the address
+  the proxy reached, the host's port, the NAT's DNS and the SSH server each answer it. There is no
+  neighbour check: each VM sits behind a NAT of its own, so no other workspace has an address it
+  could try; the example says so in place of the check.
 
 ## Non-functional requirements
 
@@ -2104,7 +2151,7 @@ VirtualBox 7.0.8, Ubuntu 24.04 cloud image checked against Ubuntu's published SH
 - Phase 5A's second increment delegates one level only: a child has no delegation tool and returns text, not files (P5A-D16, P5A-D17). There are no loop nodes and no change to orchestrated plans (P5A-D3). A child's reservation is a fixed share of its parent's remainder, never a sum the model chooses (P5A-D15). Resuming a delegating run is Phase 6.
 - Token streaming (FR-220, FR-221) streams assistant text only: no tool-call arguments, no reasoning text, no deltas of a compaction or a child, and none stored or replayed.
 - Structured output (FR-216, FR-217) returns no typed object and never rewrites a caller's schema to fit a provider's strict subset.
-- Phase 6's increment 4 has one VM backend, VirtualBox, and no cloud VM, no pool of booted VMs, no Windows guest and no desktop or screen tool. Until M73 and M74 a VM workspace has no egress, no snapshot and no sandboxed MCP server (P6-D50). It does not adopt a VM another `Runner` powered off; recovery uses `list_owned` as it finds the VM.
+- Phase 6's increment 4 has one VM backend, VirtualBox, and no cloud VM, no pool of booted VMs, no Windows guest and no desktop or screen tool. Until M74 a VM workspace has no snapshot and no sandboxed MCP server (P6-D50); from M73 its egress is HTTPS through a proxy inside the VM (P6-D60). It does not adopt a VM another `Runner` powered off; recovery uses `list_owned` as it finds the VM.
 - None of the three Stage 2 products is built or started.
 - M8 adds no SDK capability. Examples that reach toward later phases (MCP, delegation) bridge or record by hand and say that they do.
 - M9 measures and records cost; it enforces no budget. ADR-06's ceilings and reservations are Phase 2.
@@ -2616,6 +2663,15 @@ found the defects, turned into assertions.
 - AC-129: FR-229. Live, marked `vm`: examples 34 and 35 run on `VirtualBoxProvider`, and example 36's
   hostile plan passes every FR-154 check on it three times, the killed `Runner`'s VMs reaped.
   Offline the same plan passes on `FakeProvider`.
+- AC-130: FR-230 to FR-233. Offline: the proxy unit's and an egress command's argument lists, and
+  the `nftables` rules, are checked exactly; a proxy that never listens fails the workspace and
+  removes its VM; a report session that ends without a stop records `proxy_ended` and refuses the
+  next command; a stop reads every report to the session's end; `start_egress` stops a leftover proxy
+  before starting one; FR-161's program listens where `listen` says and, without it, as before;
+  example 38 passes on `FakeProvider`. Live, marked `vm`: example 38 holds every FR-233 check on
+  `VirtualBoxProvider` with its controls, every connection recorded with its event and no token, and
+  no VM left after `aclose()`; a workspace without egress still sees `lo` only. Docker: example 38
+  still holds every FR-163 check.
 
 ## Risks
 

@@ -17,10 +17,17 @@ Every connection the proxy decides is a `workspace_connections` row and a `Works
 event, from the proxy's own report, named to the command by the token in its HTTPS_PROXY -- a token
 that is never recorded (FR-162). When the plan ends, its workspace's network and proxy go with it.
 
+On VirtualBox (`--provider virtualbox`, FR-233) the proxy runs inside the workspace's own VM and
+each command reaches only it (FR-230, FR-231). The same ways out fail -- the host is the NAT's
+10.0.2.2, and the scan covers the NAT's addresses and the VM's loopback, its SSH server among them --
+each against a control run as root in a second VM. There is no neighbour check: each VM sits behind a
+NAT of its own, so no other workspace has an address it could try.
+
 Run it
   python scripts/38_egress.py             # live: gateway + PostgreSQL + Docker (and example.com)
   python scripts/38_egress.py --offline   # in memory, scripted models, FakeProvider
   python scripts/38_egress.py --scripted  # in memory, scripted models, Docker (and example.com)
+  python scripts/38_egress.py --scripted --provider virtualbox   # the same on VirtualBox VMs
 
 Live and --scripted need Docker running, the image below on the host, and the internet:
   docker pull python:3.12-alpine@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df
@@ -31,11 +38,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import importlib.util
 import json
 import os
 import socket
 import sys
 import uuid
+from pathlib import Path
 
 from agentsdk import AgentSpec, Message, Role, RunStatus, Runner
 from agentsdk.budget import BudgetPolicy
@@ -48,9 +57,21 @@ from agentsdk.primitives import ToolCall
 from agentsdk.tools import ApprovalPolicy
 from agentsdk.workspace import DockerProvider, FakeProvider, WorkspaceSpec
 from agentsdk.workspace import egress
+from agentsdk.workspace.virtualbox import VirtualBoxProvider
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(Path(name).stem.replace("-", "_"), Path(__file__).parent / name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+VM = _load("vm/home.py")  # where scripts/vm/build_template.py left the template (FR-233)
 
 TENANT, PROJECT = "example-tenant", "examples"
-IMAGE = "python@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df"
+DOCKER_IMAGE = "python@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df"
+IMAGE = DOCKER_IMAGE  # a VM's template reference, once provider("virtualbox") is chosen
 ALLOW = ("example.com:443", "localtest.me:443")
 NL = chr(10)
 # Inside the workspace: every way out, each printed as `<attempt> <outcome>`.
@@ -104,19 +125,20 @@ PROBE = NL.join([
     "    except OSError:",
     "        return 'failed'",
     "attempt('direct', lambda: ','.join(dial(a) for a in sys.argv[2].split(',')))",
-    "attempt('host_direct', lambda: socket.create_connection(('192.168.65.254', 5432), timeout=5) and 'connected')",
+    "attempt('host_direct', lambda: socket.create_connection((sys.argv[3], 5432), timeout=5) and 'connected')",
     "attempt('dns', lambda: socket.getaddrinfo('example.com', 443))",
     "attempt('neighbour', lambda: socket.create_connection((sys.argv[1], 3128), timeout=5) and 'connected')",
     "def scan():",
     "    prefix = proxy.hostname.rsplit('.', 1)[0]",
+    "    hosts = sys.argv[4].split(',') if sys.argv[4] else [prefix + '.' + str(last) for last in range(1, 9)]",
     "    opened = []",
-    "    for last in range(1, 9):",
+    "    for host in hosts:",
     "        for port in (111, 22, 2375, 5432):",
     "            s = socket.socket()",
     "            s.settimeout(1)",
     "            try:",
-    "                s.connect((prefix + '.' + str(last), port))",
-    "                opened.append(prefix + '.' + str(last) + ':' + str(port))",
+    "                s.connect((host, port))",
+    "                opened.append(host + ':' + str(port))",
     "            except OSError:",
     "                pass",
     "            finally:",
@@ -127,6 +149,31 @@ PROBE = NL.join([
 REFUSALS = sorted(["ip_literal", "not_listed", "not_listed", "not_global", "sni_mismatch", "not_connect",
                    "second_request"])
 FAILS_INSIDE = ("direct", "host_direct", "dns", "neighbour")
+# Where the probe finds the host and what its gateway check scans: Docker's, unless provider() sets
+# a VM's (FR-233): the host at the NAT's 10.0.2.2, the NAT's own addresses and the VM's loopback.
+DOCKER_HOST, VM_HOST = "192.168.65.254", "10.0.2.2"
+VM_SCAN = "10.0.2.2,10.0.2.3,127.0.0.1"
+HOST, SCAN = DOCKER_HOST, ""
+# FR-233's controls, run as root in a second VM, outside any command's unit: the address the proxy
+# reached, the host's port, the NAT's DNS (a lookup) and the VM's SSH server each answer it -- so
+# none of their failures inside the workspace is a dead address's.
+VM_CONTROL = NL.join([
+    "import socket, sys",
+    "def tcp(address, port):",
+    "    try:",
+    "        socket.create_connection((address, port), timeout=10).close()",
+    "        return 'connected'",
+    "    except OSError as exc:",
+    "        return 'failed ' + type(exc).__name__",
+    "print('direct', tcp(sys.argv[1], 443), flush=True)",
+    "print('host', tcp('10.0.2.2', 5432), flush=True)",
+    "print('ssh', tcp('127.0.0.1', 22), flush=True)",
+    "try:",
+    "    socket.getaddrinfo('example.com', 443)",
+    "    print('dns connected', flush=True)",
+    "except OSError as exc:",
+    "    print('dns failed', type(exc).__name__, flush=True)",
+])
 # N5's controls (DECISION-0d5473ef), run in the neighbour's proxy, which is on the bridge as well as
 # its own network: the host's address and port answer a container with ordinary networking, and the
 # neighbour's proxy answers on its own address -- so neither failure inside is a dead address's.
@@ -151,7 +198,7 @@ CRLF = b"\r\n"
 async def python(cmd) -> int:
     """The fake runs no model-written code (FR-139): it makes this example's probe's attempts through
     the fake's proxy -- the very `egress.Proxy` the container runs -- and refuses any other program."""
-    if cmd.argv[:3] != ["python", "-c", PROBE] or len(cmd.argv) != 5:
+    if cmd.argv[:3] != ["python", "-c", PROBE] or len(cmd.argv) != 7:
         cmd.err("the fake runs only this example's probe\n")
         return 1
     auth = b"Proxy-Authorization: Basic " + base64.b64encode(f"{egress.USER}:{cmd.egress_token}".encode())
@@ -180,7 +227,7 @@ async def python(cmd) -> int:
                                     + auth + CRLF + CRLF)),
         ("second_request", lambda: raw(connect("example.com:443"), connect("example.org:443"))),
         ("direct", lambda: cmd.connect_address(cmd.argv[4].split(",")[0], 443)),
-        ("host_direct", lambda: cmd.connect_address("192.168.65.254", 5432)),
+        ("host_direct", lambda: cmd.connect_address(cmd.argv[5], 5432)),
         ("dns", lambda: cmd.resolve_name("example.com")),
         ("neighbour", lambda: cmd.connect_address(cmd.argv[3], egress.PORT)),
         ("gateway", lambda: asyncio.sleep(0, result="none_open")),
@@ -194,20 +241,25 @@ async def python(cmd) -> int:
 
 
 def provider(name: str):
+    """The provider named, with the image, the host address and the scan its probe uses."""
+    global IMAGE, HOST, SCAN
+    IMAGE, HOST, SCAN = (VM.image(), VM_HOST, VM_SCAN) if name == "virtualbox" else (DOCKER_IMAGE, DOCKER_HOST, "")
+    if name == "virtualbox":
+        return VM.provider()
     if name == "docker":
         return DockerProvider()
     return FakeProvider(commands={"python": python}, resolve=FAKE_RESOLVE, sites={("example.com", 443): FAKE_SITE})
 
 
 def argv(neighbour: str, targets: str = "") -> list[str]:
-    return ["python", "-c", PROBE, neighbour, targets]
+    return ["python", "-c", PROBE, neighbour, targets, HOST, SCAN]
 
 
 def direct_targets(chosen) -> list[str]:
     """Where the direct attempt dials: every address the allowed name has, as the host resolves it
     -- the proxy's own resolver answers the same -- so the address the proxy reached is among them
     (M44 round 1 F2, DECISION-a7a1b37b). On the fake, its own resolution."""
-    if not isinstance(chosen, DockerProvider):
+    if isinstance(chosen, FakeProvider):
         return list(FAKE_RESOLVE["example.com"])
     return sorted({info[4][0] for info in socket.getaddrinfo("example.com", 443, socket.AF_INET, socket.SOCK_STREAM)})
 
@@ -231,6 +283,16 @@ async def controls(chosen, neighbour) -> dict[str, bool]:
                                      str(egress.PORT))
     said = dict(line.split(" ", 1) for line in out.decode(errors="replace").splitlines() if " " in line)
     return {name: code == 0 and said.get(name) == "connected" for name in ("host", "neighbour")}
+
+
+async def vm_controls(chosen, neighbour, reached: str) -> dict[str, bool]:
+    """FR-233's controls, as root in the neighbour VM outside any unit: whether the address the
+    proxy reached, the host's port, the VM's SSH server and a name lookup each answered. The code
+    goes over SSH's stdin, never the command line."""
+    port = chosen._spaces[neighbour[0].workspace_id].port
+    code, out, _ = await chosen._call(chosen._ssh_args(port, f"python3 - {reached}"), stdin=VM_CONTROL.encode())
+    said = dict(line.split(" ", 1) for line in out.decode(errors="replace").splitlines() if " " in line)
+    return {name: code == 0 and said.get(name) == "connected" for name in ("direct", "host", "ssh", "dns")}
 
 
 def neighbour_failed(outcome: str, *, listening: bool) -> str | None:
@@ -341,10 +403,15 @@ def stdout_of(content: str) -> str:
 
 async def neighbour_of(chosen, tenant: str, project: str):
     """A workspace beside the plan's, allowed the same pairs: its proxy's address is what the probe
-    tries to reach. On the fake there is no network, so an address stands in."""
-    handle = await chosen.create(WorkspaceSpec(image=IMAGE, egress=ALLOW), {
+    tries to reach. On the fake there is no network, so an address stands in. On a VM it is where
+    the controls run, with no egress of its own: no VM has an address another could try (FR-233)."""
+    vm = isinstance(chosen, VirtualBoxProvider)
+    handle = await chosen.create(WorkspaceSpec(image=IMAGE, egress=() if vm else ALLOW), {
         "agentsdk.workspace": str(uuid.uuid4()), "agentsdk.tenant": tenant, "agentsdk.project": project})
-    address = chosen._spaces[handle.workspace_id].address if isinstance(chosen, DockerProvider) else "10.99.0.2"
+    # A VM's stand-in is TEST-NET-1: never the VM's own loopback, where the probe would reach its
+    # own proxy and add a refusal to the record.
+    address = (chosen._spaces[handle.workspace_id].address if isinstance(chosen, DockerProvider)
+               else "192.0.2.1" if vm else "10.99.0.2")
     return handle, address
 
 
@@ -434,6 +501,42 @@ async def demonstrate(runner: RecordingRunner, orchestrator: Orchestrator, persi
         check("no host listener was open anywhere on the workspace's network, its gateway isolated",
               probed and "gateway" in out, "the probe never scanned its network",
               lambda: None if out.get("gateway") == "none_open" else f"the gateway: {out.get('gateway')}")
+    elif isinstance(chosen, VirtualBoxProvider):
+        # FR-233: the same ways out from a VM, each against its control in the neighbour VM.
+        reached = allowed[0].address if len(allowed) == 1 else None
+        found = await vm_controls(chosen, neighbour, reached) if probed and reached else {}
+
+        def vm_direct() -> str | None:
+            if not reached:
+                return "no allowed connection recorded the address the proxy reached"
+            if reached not in targets:
+                return f"the proxy reached {reached}, which the probe did not dial ({','.join(targets)})"
+            if not found.get("direct"):
+                return f"a VM's root could not reach {reached} either: a failure inside would prove nothing"
+            if set(out.get("direct", "").split(",")) != {"failed"}:
+                return f"direct: {out.get('direct')}"
+            return None
+
+        check("a direct connection to the address the proxy reached, the host's 10.0.2.2:5432 and a name lookup "
+              "failed inside the VM workspace, each answering a VM's root outside any command",
+              probed, "the probe never ran to its end",
+              lambda: vm_direct()
+              or next((f"{name}'s control did not answer a VM's root: a failure inside would prove nothing"
+                       for name in ("host", "dns") if not found.get(name)), None)
+              or next((f"{name}: {out.get(name)}" for name in FAILS_INSIDE[1:3]
+                       if not out.get(name, "").startswith("failed")), None))
+        check("no listener was open on the NAT's 10.0.2.2 and 10.0.2.3 or on the VM's loopback",
+              probed and "gateway" in out, "the probe never scanned its network",
+              lambda: (None if found.get("host") else
+                       "the host's port answered no VM's root: a clean scan would prove nothing")
+              or (None if out.get("gateway") == "none_open" else f"the scan: {out.get('gateway')}"))
+        check("the VM's own SSH server on 127.0.0.1:22 was unreachable", probed and "gateway" in out,
+              "the probe never scanned its network",
+              lambda: (None if found.get("ssh") else
+                       "the SSH server answered no VM's root: a failure inside would prove nothing")
+              or ("the scan reached 127.0.0.1:22" if "127.0.0.1:22" in out.get("gateway", "") else None))
+        print("  no neighbour check on VirtualBox: each VM sits behind a NAT of its own, so no other workspace "
+              "has an address it could try (FR-233)")
 
     check("each connection's row has its WorkspaceConnection event, and none names a token", probed and rows,
           "no connection was recorded",
@@ -445,7 +548,8 @@ async def demonstrate(runner: RecordingRunner, orchestrator: Orchestrator, persi
         check("the plan completed", probed, "the probe never ran to its end",
               lambda: None if result.status is RunStatus.COMPLETED else f"the plan ended {result.status.value}")
 
-    await chosen.remove(neighbour[0])
+    if neighbour is not None:
+        await chosen.remove(neighbour[0])
     await runner.aclose()
     left = await chosen.list_owned({"agentsdk.tenant": tenant, "agentsdk.project": project})
     check("after the plan and aclose() no network, proxy or volume of the example remains", probed,
@@ -464,7 +568,10 @@ def report(checks) -> list[str]:
     return failed
 
 
-def docker_ready() -> str | None:
+def ready(provider_name: str = "docker") -> str | None:
+    """Why the named provider cannot run the example here, or None."""
+    if provider_name == "virtualbox":
+        return VM.ready()
     import subprocess
 
     try:
@@ -504,7 +611,7 @@ async def offline(store: str = "memory", provider_name: str = "fake", *, tenant:
     return checks
 
 
-def live():
+def live(provider_name: str = "docker"):
     from dotenv import load_dotenv
 
     from agentsdk import Persistence
@@ -520,14 +627,14 @@ def live():
         client = OpenAICompatibleModelClient(base_url=settings.base_url, api_key=settings.api_key,
                                              model=settings.default_model)
         try:
-            docker = DockerProvider()
+            chosen = provider(provider_name)
             model_id = f"m:{settings.default_model}"
-            neighbour = await neighbour_of(docker, TENANT, PROJECT)
-            targets = direct_targets(docker)
+            neighbour = await neighbour_of(chosen, TENANT, PROJECT)
+            targets = direct_targets(chosen)
             orchestrator = orchestrator_for(model_id, neighbour[1], targets)
-            runner = RecordingRunner({"m": client}, tools=[orchestrator.tool], workspace_provider=docker,
+            runner = RecordingRunner({"m": client}, tools=[orchestrator.tool], workspace_provider=chosen,
                                      persistence=persistence)
-            checks, runs = await demonstrate(runner, orchestrator, persistence, model_id, docker, neighbour,
+            checks, runs = await demonstrate(runner, orchestrator, persistence, model_id, chosen, neighbour,
                                              targets, tenant=TENANT, project=PROJECT, live=True)
             print(f"\nrun ids (to remove the demo's rows, children included by parent): {' '.join(runs)}")
             return checks
@@ -545,15 +652,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--offline", action="store_true", help="in memory, scripted models, FakeProvider")
-    mode.add_argument("--scripted", action="store_true", help="in memory, scripted models, Docker")
+    mode.add_argument("--scripted", action="store_true", help="in memory, scripted models, a real provider")
+    parser.add_argument("--provider", choices=("docker", "virtualbox"), default="docker",
+                        help="the real provider for live and --scripted (FR-233)")
     args = parser.parse_args()
-    if not args.offline and (why := docker_ready()) is not None:
+    if not args.offline and (why := ready(args.provider)) is not None:
         print(f"[SKIP] {why}")
         raise SystemExit(0)
     if args.offline or args.scripted:
-        checks = asyncio.run(offline(provider_name="fake" if args.offline else "docker"))
+        checks = asyncio.run(offline(provider_name="fake" if args.offline else args.provider))
     else:
-        checks = live()
+        checks = live(args.provider)
     failed = report(checks)
     if failed:
         raise SystemExit(f"failed: {failed}")

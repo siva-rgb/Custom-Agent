@@ -447,6 +447,29 @@ class _Space:
     noise: asyncio.Task[None] | None = None  # its stderr, drained so the client never stalls (F7)
 
 
+async def read_reports(space: Any) -> None:
+    """FR-162: the proxy's own reports, a JSON line each, its tokens made command ids; what is not
+    one is not a report. Its output ending when no stop was asked is its death: reported `ended`
+    (F2, DECISION-26009e04). `space` holds the proxy's process, its tokens, its watcher and whether
+    a stop was asked, as each provider's does (M73: VirtualBoxProvider's too)."""
+    while line := await space.proxy.stdout.readline():
+        try:
+            report = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(report, dict) or report.get("kind") not in ("connection", "end", "limit"):
+            continue
+        token = report.pop("token", None)
+        if report["kind"] == "connection":
+            report["command_id"] = space.tokens.get(token) if isinstance(token, str) else None
+        if space.watcher is not None:
+            with contextlib.suppress(Exception):
+                space.watcher(report)
+    if not space.stopping and space.watcher is not None:
+        with contextlib.suppress(Exception):
+            space.watcher({"kind": "ended", "at": egress._now()})
+
+
 @dataclass(frozen=True)
 class _Ended:
     exit_code: int | None
@@ -637,28 +660,7 @@ class DockerProvider:
             space.address = None
         if not space.address:
             raise WorkspaceUnavailable("the workspace's proxy has no address on its network")
-        space.reader = asyncio.ensure_future(self._read_reports(space))
-
-    async def _read_reports(self, space: _Space) -> None:
-        """FR-162: the proxy's own reports, a JSON line each, its tokens made command ids; what is not
-        one is not a report. Its output ending when no stop was asked is its death: reported `ended`
-        (F2, DECISION-26009e04)."""
-        while line := await space.proxy.stdout.readline():
-            try:
-                report = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(report, dict) or report.get("kind") not in ("connection", "end", "limit"):
-                continue
-            token = report.pop("token", None)
-            if report["kind"] == "connection":
-                report["command_id"] = space.tokens.get(token) if isinstance(token, str) else None
-            if space.watcher is not None:
-                with contextlib.suppress(Exception):
-                    space.watcher(report)
-        if not space.stopping and space.watcher is not None:
-            with contextlib.suppress(Exception):
-                space.watcher({"kind": "ended", "at": egress._now()})
+        space.reader = asyncio.ensure_future(read_reports(space))
 
     def watch_egress(self, handle: WorkspaceHandle, callback: Any) -> None:
         """FR-162: `callback` gets each report of the workspace's proxy, its token made a command id."""
@@ -666,22 +668,28 @@ class DockerProvider:
 
     async def _stop_egress(self, space: _Space) -> None:
         """The proxy asked to stop, so each open tunnel reports its bytes, and its reports read to the
-        end; its container, and the network, go with the workspace's sweep."""
-        if space.proxy is None:
-            return
-        space.stopping = True
-        await self._cli("stop", "-t", "5", proxy_name(space.handle.workspace_id))
-        if space.reader is not None:
-            with contextlib.suppress(BaseException):
-                await asyncio.wait_for(asyncio.shield(space.reader), _CLI_SECONDS)
-            space.reader.cancel()
-        if space.proxy.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                space.proxy.kill()
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(space.proxy.wait(), _CLI_SECONDS)
-        if space.noise is not None:
-            space.noise.cancel()  # it writes nothing: it only reads to the stream's end
+        end; its container, and the network, go with the workspace's sweep. Its commands are killed
+        after: one killed first closes its connection before the stop, and an undecided connection
+        then reads as malformed, not stopped (M73)."""
+        try:
+            if space.proxy is None:
+                return
+            space.stopping = True
+            await self._cli("stop", "-t", "5", proxy_name(space.handle.workspace_id))
+            if space.reader is not None:
+                with contextlib.suppress(BaseException):
+                    await asyncio.wait_for(asyncio.shield(space.reader), _CLI_SECONDS)
+                space.reader.cancel()
+            if space.proxy.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    space.proxy.kill()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(space.proxy.wait(), _CLI_SECONDS)
+            if space.noise is not None:
+                space.noise.cancel()  # it writes nothing: it only reads to the stream's end
+        finally:
+            for command in list(space.running.values()):
+                command.kill.set()
 
     async def stop_egress(self, handle: WorkspaceHandle) -> None:
         """FR-193 (M57): a detached run's workspace, forgotten here without removal: its commands
@@ -689,8 +697,6 @@ class DockerProvider:
         space = self._spaces.pop(handle.workspace_id, None)
         if space is None:
             return
-        for command in list(space.running.values()):
-            command.kill.set()
         await through(self._stop_egress(space))
         if space.network != "none":
             await through(self._rm(proxy_name(handle.workspace_id)))
@@ -726,8 +732,6 @@ class DockerProvider:
         and snapshots are kept for the run's recovery."""
         space = self._spaces.pop(handle.workspace_id, None)
         if space is not None:
-            for command in list(space.running.values()):
-                command.kill.set()
             await through(self._stop_egress(space))
         code, out, _ = await self._cli("ps", "-aq", "--filter", f"label=agentsdk.workspace={handle.workspace_id}")
         if code == 0:
@@ -1119,8 +1123,6 @@ class DockerProvider:
     async def remove(self, handle: WorkspaceHandle) -> None:
         space = self._spaces.pop(handle.workspace_id, None)
         if space is not None:
-            for command in list(space.running.values()):
-                command.kill.set()
             await through(self._discard(space, handle.workspace_id))
             return
         await self._remove(handle.workspace_id)

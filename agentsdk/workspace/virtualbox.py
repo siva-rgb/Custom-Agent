@@ -35,12 +35,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 from ..errors import WorkspaceUnavailable
 from ..handle import through
 from . import _REMOVE_ATTEMPTS, CommandOutcome, ServerLaunch, SnapshotHandle, WorkspaceHandle, WorkspaceSpec, charged
-from . import normal_path
-from .docker import _LIST, MAX_TRANSFER_BYTES, _Kept, _labelled, _recorded, _too_long, import_tar, read_tar
+from . import egress, normal_path
+from .docker import (_LIST, MAX_TRANSFER_BYTES, _Kept, _labelled, _recorded, _too_long, import_tar, read_reports,
+                     read_tar, ready_refusal)
 
 MOUNT = "/workspace"
 USER = "agent"  # uid 1500 in the template, no sudo (FR-222)
@@ -71,6 +73,23 @@ _SIGNALS = {name: number for number, name in enumerate(
 _SIGNALS.update({"RTMIN": 34, "RTMAX": 64, **{f"RTMIN+{n}": 34 + n for n in range(1, 30)},
                  **{f"RTMAX-{n}": 64 - n for n in range(1, 30)}})
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+# FR-230, P6-D60: the egress proxy, a unit of its own inside the VM, its program written here.
+PROXY_UNIT = "agentsdk-proxy.service"
+_PROXY_DIR = "/run/agentsdk-proxy"
+PROXY_PROPERTIES = ("DynamicUser=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes",
+                    "PrivateDevices=yes", "PrivateTmp=yes", f"MemoryMax={64 * 2**20}", "MemorySwapMax=0",
+                    "TasksMax=32", "CPUQuota=50%")
+_AGENT_UID = 1500  # user `agent`, FR-222
+# P6-D61: user `agent` reaches the proxy's port on loopback, and sends nothing else, IPv4 or IPv6.
+NFT_RULES = (
+    "table inet agentsdk {\n"
+    "  chain out {\n"
+    "    type filter hook output priority 0; policy accept;\n"
+    f"    meta skuid {_AGENT_UID} ip daddr 127.0.0.1 tcp dport {egress.PORT} accept\n"
+    f"    meta skuid {_AGENT_UID} drop\n"
+    "  }\n"
+    "}\n"
+)
 
 
 def vm_name(workspace_id: str) -> str:
@@ -105,10 +124,12 @@ def env_file(env: Mapping[str, str]) -> bytes:
 def unit_properties(spec: WorkspaceSpec, timeout: float) -> list[str]:
     """P6-D54: every command unit's sandbox, exactly these; nothing a model or a spec can reach adds
     to them or takes one away. `RuntimeMaxSec` is a backstop past the command's own timeout, so a
-    unit whose host went away still ends."""
+    unit whose host went away still ends. With egress the unit shares the VM's network, filtered to
+    its loopback, where the proxy is (P6-D61); the VM's nftables table narrows that to the proxy."""
+    network = ["IPAddressDeny=any", "IPAddressAllow=127.0.0.1"] if spec.egress else ["PrivateNetwork=yes"]
     return [
         f"User={USER}", f"Group={USER}", f"WorkingDirectory={MOUNT}",
-        "PrivateNetwork=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=",
+        *network, "NoNewPrivileges=yes", "CapabilityBoundingSet=",
         "ProtectSystem=strict", f"ReadWritePaths={MOUNT}", "ProtectHome=yes",
         f"TemporaryFileSystem=/tmp:size={spec.tmp_bytes},mode=1777",
         "PrivateDevices=yes", "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectControlGroups=yes",
@@ -147,6 +168,39 @@ def command_script(spec: WorkspaceSpec, unit: str, argv: list[str], nonce: str, 
         " ".join(q(arg) for arg in run),
         f"r=$(cat {result} 2>/dev/null); rm -f {result} {env_path}",
         f"printf '\\n%s %s %s\\n' {MARK} {nonce} \"$r\"",
+    ])
+
+
+def egress_setup_script() -> str:
+    """FR-230, run by root: the nftables table of P6-D61 made afresh, then the proxy's program taken
+    from stdin -- never the command line, whose quotes the Windows side mangles (M73's study) --
+    readable by the proxy's dynamic user."""
+    q = shlex.quote
+    return " && ".join([
+        "{ nft delete table inet agentsdk 2>/dev/null; true; }",
+        f"printf %s {q(NFT_RULES)} | nft -f -",
+        f"mkdir -p -m 0755 {_PROXY_DIR}",
+        f"cat > {_PROXY_DIR}/proxy.py.new",
+        f"chmod 0644 {_PROXY_DIR}/proxy.py.new",
+        f"mv -f {_PROXY_DIR}/proxy.py.new {_PROXY_DIR}/proxy.py",
+    ])
+
+
+def proxy_script(spec: WorkspaceSpec, max_connections: int) -> str:
+    """FR-230, P6-D60, P6-D62, run by root: a proxy unit a dead process left stopped first, then the
+    proxy run as its own unit for as long as the session lasts, its reports on the session's stdout.
+    It listens on the VM's loopback alone: FR-161's `listen` setting, which egress.py leaves
+    unexplained because DockerProvider carries its whole source on a command line ~40 characters
+    under its test's margin (tests/test_egress.py, r1 F5)."""
+    config = json.dumps({"allow": list(spec.egress), "port": egress.PORT, "listen": "127.0.0.1",
+                         "max_connections": max_connections}, separators=(",", ":"))
+    props = [arg for prop in PROXY_PROPERTIES for arg in ("-p", prop)]
+    run = ["systemd-run", "--quiet", "--wait", "--pipe", f"--unit={PROXY_UNIT}", *props, "--",
+           "python3", f"{_PROXY_DIR}/proxy.py", config]
+    return "; ".join([
+        f"systemctl stop {PROXY_UNIT} 2>/dev/null",
+        f"systemctl reset-failed {PROXY_UNIT} 2>/dev/null",
+        "exec " + " ".join(shlex.quote(arg) for arg in run),
     ])
 
 
@@ -249,6 +303,14 @@ class _Space:
     running: weakref.WeakValueDictionary[str, _Command] = field(default_factory=weakref.WeakValueDictionary)
     # Set by `remove`: resolves True once the VM is destroyed -- every command in it with it.
     removing: asyncio.Future | None = None
+    # FR-230, with egress: the SSH session the proxy runs under, the task reading its reports, each
+    # running command's token, who is told of the reports, and whether a stop was asked.
+    proxy: asyncio.subprocess.Process | None = None
+    reader: asyncio.Task[None] | None = None
+    tokens: dict[str, str] = field(default_factory=dict)
+    watcher: Any = None
+    stopping: bool = False
+    noise: asyncio.Task[None] | None = None  # its stderr, drained so the session never stalls
 
 
 @dataclass(frozen=True)
@@ -269,8 +331,9 @@ class VirtualBoxProvider:
     setup_seconds = SETUP_SECONDS  # FR-227
 
     def __init__(self, template: str, key_path: str | os.PathLike[str], *, vboxmanage: str | None = None,
-                 ssh: str = "ssh") -> None:
+                 ssh: str = "ssh", max_connections: int = egress.MAX_CONNECTIONS) -> None:
         self._template = template
+        self._max_connections = max_connections  # each proxy's, as DockerProvider's (FR-230)
         self._key = str(Path(key_path))
         self._known_hosts = str(Path(key_path).with_name("known_hosts"))
         self._vboxmanage_path = vboxmanage
@@ -350,9 +413,7 @@ class VirtualBoxProvider:
     # --- workspaces ------------------------------------------------------------------------------
 
     async def create(self, spec: WorkspaceSpec, labels: Mapping[str, str]) -> WorkspaceHandle:
-        # FR-226: what M73 and M74 bring, refused by name until then.
-        if spec.egress:
-            raise WorkspaceUnavailable("egress: not supported by virtualbox until M73")
+        # FR-226: what M74 brings, refused by name until then.
         if spec.from_snapshot is not None:
             raise WorkspaceUnavailable("snapshots: not supported by virtualbox until M74")
         refusal = env_refusal(spec.env)
@@ -372,6 +433,7 @@ class VirtualBoxProvider:
         labels = {**labels, "agentsdk.workspace": workspace_id, "agentsdk.spec": json.dumps(record, sort_keys=True)}
         handle = WorkspaceHandle(workspace_id=workspace_id, spec=spec, labels=MappingProxyType(labels))
         name = vm_name(workspace_id)
+        space = None
         try:
             for boot in range(_BOOTS):
                 space = _Space(handle, await self._started(spec, name, labels))
@@ -388,10 +450,14 @@ class VirtualBoxProvider:
                                                    f"{_BOOT_SECONDS:.0f} s, {_BOOTS} times") from None
                     self._spaces.pop(workspace_id, None)
                     await through(self._destroy(name))
+            if spec.egress:
+                await self._start_proxy(space)
         except BaseException:
             # Destroyed from the clone's first moment, so a half-made, unlabelled one -- which
             # reaping cannot find -- goes too; one never made is "not found", and that is done (F6).
             self._spaces.pop(workspace_id, None)
+            if space is not None:
+                await through(self._stop_proxy(space))
             await through(self._destroy(name))
             raise
         return handle
@@ -463,10 +529,10 @@ class VirtualBoxProvider:
         space = self._spaces.pop(handle.workspace_id, None)
         if space is not None:
             space.removing = asyncio.get_running_loop().create_future()
-            for command in list(space.running.values()):
-                command.kill.set()
         destroyed = False
         try:
+            if space is not None:  # FR-230: each open tunnel reports its bytes before the VM goes
+                await through(self._stop_proxy(space))
             await through(self._destroy(vm_name(handle.workspace_id)))
             destroyed = True
         finally:
@@ -496,22 +562,83 @@ class VirtualBoxProvider:
                 workspace_id=tags["agentsdk.workspace"], spec=_recorded(tags), labels=MappingProxyType(tags)))
         return sorted(handles, key=lambda h: h.workspace_id)
 
-    # --- what M73 and M74 bring (FR-226) ---------------------------------------------------------
+    # --- egress (FR-230 to FR-232) -----------------------------------------------------------------
 
-    async def stop_egress(self, handle: WorkspaceHandle) -> None:
-        """FR-193: a detached run's workspace, forgotten here without removal, its commands killed."""
-        space = self._spaces.pop(handle.workspace_id, None)
-        if space is not None:
+    async def _start_proxy(self, space: _Space) -> None:
+        """FR-230: the nftables table and the proxy's program written, then the proxy started over a
+        session kept open, whose stdout carries its reports; ready once it says it listens under a
+        python3 it can run on."""
+        args = self._ssh_args(space.port, proxy_script(space.handle.spec, self._max_connections))
+        if _too_long(args):
+            raise WorkspaceUnavailable("the workspace's proxy would pass the command line's bound: "
+                                       "its egress list is too long")
+        code, _, _ = await self._call(self._ssh_args(space.port, egress_setup_script()),
+                                      stdin=egress.SOURCE.encode("utf-8"))
+        if code != 0:
+            raise WorkspaceUnavailable(f"the workspace's egress could not be set up in its VM (exit {code})")
+        space.stopping = False
+        # Its stdin is left open: the proxy reads none, and the session lasts as long as the proxy.
+        space.proxy = await self._spawn(args)
+        space.noise = asyncio.ensure_future(_Kept(4096).drain(space.proxy.stderr))
+        try:
+            first = await asyncio.wait_for(space.proxy.stdout.readline(), _CLI_SECONDS)
+        except asyncio.TimeoutError:
+            first = b""
+        refusal = ready_refusal(first)
+        if refusal is not None:
+            raise WorkspaceUnavailable(refusal)
+        space.reader = asyncio.ensure_future(self._reports(space))
+
+    async def _reports(self, space: _Space) -> None:
+        """FR-162's reports, as DockerProvider reads them. P6-D62: the session ending unasked is the
+        proxy's death, reported `ended`; a unit that outlived its session is stopped."""
+        await read_reports(space)
+        if not space.stopping:
+            with contextlib.suppress(Exception):
+                await self._call(self._ssh_args(space.port, f"systemctl stop {PROXY_UNIT}"))
+
+    async def _stop_proxy(self, space: _Space) -> None:
+        """P6-D62: the proxy asked to stop over a session of its own, so each open tunnel reports its
+        bytes, and its reports read to the end of the session it ran under. Its commands are killed
+        after, as DockerProvider's are: one killed first would end its connection before the stop."""
+        try:
+            if space.proxy is None:
+                return
+            space.stopping = True
+            with contextlib.suppress(Exception):
+                await self._call(self._ssh_args(space.port, f"systemctl stop {PROXY_UNIT}"))
+            if space.reader is not None:
+                with contextlib.suppress(BaseException):
+                    await asyncio.wait_for(asyncio.shield(space.reader), _CLI_SECONDS)
+                space.reader.cancel()
+            if space.proxy.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    space.proxy.kill()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(space.proxy.wait(), _CLI_SECONDS)
+            if space.noise is not None:
+                space.noise.cancel()  # it writes nothing: it only reads to the stream's end
+        finally:
             for command in list(space.running.values()):
                 command.kill.set()
 
+    def watch_egress(self, handle: WorkspaceHandle, callback: Any) -> None:
+        """FR-162: `callback` gets each report of the workspace's proxy, its token made a command id."""
+        self._space(handle).watcher = callback
+
+    async def stop_egress(self, handle: WorkspaceHandle) -> None:
+        """FR-193, FR-232: a detached run's workspace, forgotten here without removal, its commands
+        killed and its proxy stopped; its VM kept."""
+        space = self._spaces.pop(handle.workspace_id, None)
+        if space is not None:
+            await through(self._stop_proxy(space))
+
     async def start_egress(self, handle: WorkspaceHandle) -> None:
-        """FR-199: a workspace `list_owned` names, taken into this provider's keeping by its SSH port,
-        when its VM is running (a powered-off VM is not adopted, declared)."""
+        """FR-199, FR-232: a workspace `list_owned` names, taken into this provider's keeping by its SSH
+        port when its VM is running (a powered-off VM is not adopted, declared), and its proxy started
+        again when its spec has egress, a unit a dead process left stopped first."""
         if handle.workspace_id in self._spaces:
             return
-        if handle.spec.egress:
-            raise WorkspaceUnavailable("egress: not supported by virtualbox until M73")
         code, out = await self._manage("showvminfo", vm_name(handle.workspace_id), "--machinereadable")
         state = re.search(r'^VMState="([^"]*)"', out, re.MULTILINE)
         port = re.search(r'^Forwarding\(\d+\)="ssh,tcp,127\.0\.0\.1,(\d+),,22"', out, re.MULTILINE)
@@ -519,7 +646,15 @@ class VirtualBoxProvider:
             raise WorkspaceUnavailable("the workspace's VM is not running")
         space = _Space(handle, int(port[1]))
         await asyncio.wait_for(self._answering(space), _CLI_SECONDS)
+        if handle.spec.egress:
+            try:
+                await self._start_proxy(space)
+            except BaseException:
+                await through(self._stop_proxy(space))
+                raise
         self._spaces[handle.workspace_id] = space
+
+    # --- what M74 brings (FR-226) ----------------------------------------------------------------
 
     async def snapshot(self, handle: WorkspaceHandle, labels: Mapping[str, str]) -> SnapshotHandle:
         raise WorkspaceUnavailable("snapshots: not supported by virtualbox until M74")
@@ -545,11 +680,21 @@ class VirtualBoxProvider:
                                   stdout_bytes=0, stderr_bytes=len(message), duration=0.0)
         command_id = command_id or str(uuid.uuid4())
         command = _Command(f"agentsdk-{uuid.uuid4().hex}")
-        env = env_file(handle.spec.env)
+        assigned: dict[str, str] = {}
+        token = None
+        if space.proxy is not None:
+            # FR-230: its own token, which names it in the proxy's reports (DECISION-88dea779), given
+            # through its root-only env file, never a command line (P6-D55).
+            token = secrets.token_hex(16)
+            space.tokens[token] = command_id
+            url = f"http://{egress.USER}:{token}@127.0.0.1:{egress.PORT}"
+            assigned = {"HTTPS_PROXY": url, "https_proxy": url}
+        env = env_file({**handle.spec.env, **assigned})
         nonce = secrets.token_hex(16)
         args = self._ssh_args(space.port, command_script(handle.spec, command.unit, list(argv), nonce, len(env),
                                                          timeout))
         if _too_long(args):
+            space.tokens.pop(token, None)
             message = b"argument list too long: the command line would pass the 32,767 characters Windows allows\n"
             return CommandOutcome(exit_code=126, stdout=b"", stderr=message, stdout_cut=False, stderr_cut=False,
                                   stdout_bytes=0, stderr_bytes=len(message), duration=time.monotonic() - started)
@@ -559,6 +704,7 @@ class VirtualBoxProvider:
                                           keep=handle.spec.max_output_bytes)
         finally:
             space.running.pop(command_id, None)
+            space.tokens.pop(token, None)  # a token names its command only while it runs (FR-160)
         out, err = ended.stdout, ended.stderr
         duration = time.monotonic() - started
         return CommandOutcome(
