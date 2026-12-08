@@ -1266,7 +1266,7 @@ class Runner:
 
             sent += [t.spec for t in workspace_tools(None, spec.workspace,
                                                       [n for n in NAMES if n in spec.tool_profile],
-                                                      self._workspaces.setup_seconds)]
+                                                      self._workspaces.setup_bound(spec.workspace))]
             if _delegates(spec):
                 from .delegation import delegate_tool
 
@@ -2032,7 +2032,7 @@ class Runner:
             for name in registry.names():
                 extended.register(registry.get(name))
             for tool in workspace_tools(workspace, spec.workspace, [n for n in NAMES if n in spec.tool_profile],
-                                        self._workspaces.setup_seconds):
+                                        self._workspaces.setup_bound(spec.workspace)):
                 extended.register(tool)
             # FR-185 (M52): and delegate_task, its children run in a pool of this run's own.
             if _delegates(spec):

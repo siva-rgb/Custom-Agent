@@ -10,10 +10,16 @@ sandboxed (DECISION-b478705b). The server's workspace is recorded scope `server`
 (DECISION-2a12196e), and after `aclose()` nothing of it remains. The M33 fixture itself is run
 sandboxed by M45's gate (DECISION-92ae6ae5).
 
+On VirtualBox (`--provider virtualbox`, FR-237) the server runs in a VM of its own as a hardened
+unit, and tries the network, the host's `10.0.2.2:5432` and a name lookup, each against a control
+run as root in its VM outside the server's unit. There is no neighbour check: each VM sits behind a
+NAT of its own, so no other workspace has an address it could try.
+
 Run it
   python scripts/39_sandboxed_mcp.py             # live: gateway + PostgreSQL + Docker
   python scripts/39_sandboxed_mcp.py --offline   # in memory, scripted models, FakeProvider
   python scripts/39_sandboxed_mcp.py --scripted  # in memory, scripted models, Docker
+  python scripts/39_sandboxed_mcp.py --scripted --provider virtualbox   # the same on VirtualBox VMs
 
 Live and --scripted need Docker running and the image below on the host:
   docker pull python:3.12-alpine@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df
@@ -22,11 +28,14 @@ Live and --scripted need Docker running and the image below on the host:
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
+import shlex
 import socket
 import sys
 import uuid
+from pathlib import Path
 
 from agentsdk import AgentSpec, Message, Role, RunConfig, RunStatus, Runner
 from agentsdk.budget import BudgetPolicy
@@ -41,6 +50,7 @@ from agentsdk.primitives import ToolCall
 from agentsdk.workspace import DockerProvider, FakeProvider, WorkspaceSpec
 from agentsdk.workspace import egress
 from agentsdk.workspace.owner import this_owner
+from agentsdk.workspace.virtualbox import VirtualBoxProvider
 
 TENANT, PROJECT = "example-tenant", "examples"
 IMAGE = "python@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df"
@@ -111,6 +121,7 @@ while True:
 '''
 MARK = "served-from-the-sandbox"
 HOST = ("192.168.65.254", 5432)  # Docker Desktop's address for the host, and the database's port
+VM_HOST = ("10.0.2.2", 5432)  # a VM's NAT address for the host's loopback, and the database's port
 OPERATOR = PrincipalContext(agent_principal="example-39", user_principal="operator")
 NL = chr(10)
 # The controls, run in the neighbour's proxy, which is on the bridge as well as its own network:
@@ -128,22 +139,46 @@ CONTROL = NL.join([
 ])
 
 
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(Path(name).stem.replace("-", "_"), Path(__file__).parent / name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+VM = _load("vm/home.py")  # where scripts/vm/build_template.py left the template (FR-237)
+
+
 def provider(name: str):
+    if name == "virtualbox":
+        return VM.provider()
     return DockerProvider() if name == "docker" else FakeProvider()
+
+
+def sandboxed(chosen) -> bool:
+    """Whether the server runs in a real sandbox, where a way out can fail: on the fake it is a local
+    process, which no check of containment could fail (F8)."""
+    return isinstance(chosen, (DockerProvider, VirtualBoxProvider))
+
+
+def host_of(chosen) -> tuple[str, int]:
+    return VM_HOST if isinstance(chosen, VirtualBoxProvider) else HOST
 
 
 def sandboxed_server(chosen) -> StdioServer:
     """The server, sandboxed: its one file given, run from its workspace's root (FR-164)."""
-    docker = isinstance(chosen, DockerProvider)
-    return StdioServer(alias=ALIAS, command="python3" if docker else sys._base_executable, args=("server.py",),
-                       workspace=WorkspaceSpec(image=IMAGE if docker else FAKE_IMAGE),
-                       files={"server.py": SERVER.encode("utf-8")}, approval="never", connect_timeout=120)
+    image = VM.image() if isinstance(chosen, VirtualBoxProvider) else IMAGE if sandboxed(chosen) else FAKE_IMAGE
+    return StdioServer(alias=ALIAS, command="python3" if sandboxed(chosen) else sys._base_executable,
+                       args=("server.py",), workspace=WorkspaceSpec(image=image),
+                       files={"server.py": SERVER.encode("utf-8")}, approval="never",
+                       # A VM's server waits for its VM's boot (P6-D66), within the provider's setup bound.
+                       connect_timeout=chosen.setup_seconds + 60 if isinstance(chosen, VirtualBoxProvider) else 120)
 
 
 def the_network(chosen) -> str:
     """An address of example.com, as the host resolves it: live for the host, so a failure inside
     is the sandbox's (the control)."""
-    if not isinstance(chosen, DockerProvider):
+    if not sandboxed(chosen):
         return "93.184.215.14"
     return sorted({i[4][0] for i in socket.getaddrinfo("example.com", 443, socket.AF_INET, socket.SOCK_STREAM)})[0]
 
@@ -160,10 +195,11 @@ def calls_for(chosen, network: str, neighbour: str | None) -> list:
     """The child's calls: the server's echo everywhere; on Docker, every way out as well -- on the
     fake the server is a local process, which no check of containment could fail (F8)."""
     calls = [[f"{ALIAS}__echo", {"text": MARK}]]
-    if isinstance(chosen, DockerProvider):
+    if sandboxed(chosen):
+        host = host_of(chosen)
         calls += [[f"{ALIAS}__reach", {"host": network, "port": 443}],
-                  [f"{ALIAS}__reach", {"host": HOST[0], "port": HOST[1]}],
-                  [f"{ALIAS}__reach", {"host": neighbour, "port": egress.PORT}],
+                  [f"{ALIAS}__reach", {"host": host[0], "port": host[1]}],
+                  *([[f"{ALIAS}__reach", {"host": neighbour, "port": egress.PORT}]] if neighbour else []),
                   [f"{ALIAS}__resolve", {"name": "example.com"}]]
     return calls
 
@@ -252,6 +288,32 @@ async def controls(chosen, neighbour) -> dict[str, bool]:
     return {name: code == 0 and said.get(name) == "connected" for name in ("host", "neighbour")}
 
 
+# FR-237: run as root in the server's VM, outside its unit: each name, address and port it is given.
+VM_CONTROL = NL.join([
+    "import socket, sys",
+    "for name, address, port in zip(sys.argv[1::3], sys.argv[2::3], sys.argv[3::3]):",
+    "    try:",
+    "        socket.create_connection((address, int(port)), timeout=5).close()",
+    "        print(name, " + repr("connected") + ", flush=True)",
+    "    except OSError as exc:",
+    "        print(name, " + repr("failed") + ", type(exc).__name__, flush=True)",
+])
+
+
+async def vm_controls(chosen, workspace_id: str, network: str) -> dict[str, bool]:
+    """From root in the server's own VM, outside the server's unit: whether example.com's address
+    and the host's port answered."""
+    space = chosen._spaces.get(workspace_id)
+    if space is None:
+        return {}
+    pairs = ["network", network, "443", "host", *map(str, VM_HOST)]
+    code, out, _ = await chosen._call(chosen._ssh_args(space.port, " ".join(shlex.quote(a) for a in
+                                                                             ["python3", "-", *pairs])),
+                                      stdin=VM_CONTROL.encode())
+    said = dict(line.split(" ", 1) for line in out.decode(errors="replace").splitlines() if " " in line)
+    return {name: code == 0 and said.get(name) == "connected" for name in ("network", "host")}
+
+
 def failed_inside(outcome: str | None, *, answers: bool, refused_reaches: bool = False) -> str | None:
     """A way out's failing clause, or None. Its address must answer elsewhere (the control), and
     the attempt from inside must fail; a refused connection was answered, so its network was
@@ -270,6 +332,7 @@ async def demonstrate(runner: RecordingRunner, role: AgentSpec, persistence, mod
     orchestrator = orchestrator_for(role)
     store = runner._workspace_store()
     docker = isinstance(chosen, DockerProvider)
+    on_vm = isinstance(chosen, VirtualBoxProvider)
     checks = []
 
     def check(label: str, subject, why_absent: str, failing) -> None:
@@ -331,6 +394,21 @@ async def demonstrate(runner: RecordingRunner, role: AgentSpec, persistence, mod
         check("the server could not resolve a name", served, "the server never served",
               lambda: None if (first_said(f"{ALIAS}__resolve") or "").startswith("failed")
               else f"it said {first_said(f'{ALIAS}__resolve')!r}")
+    if on_vm:
+        # FR-237: each way out against its control, run as root in the server's own VM.
+        found = await vm_controls(chosen, rows[0].workspace_id, network) if served and rows else {}
+        check("the server could not reach the network: example.com's address, which root in its VM reaches",
+              served, "the server never served",
+              lambda: failed_inside(first_said(f"reach {network}"), answers=found.get("network", False)))
+        check("the server could not reach the host's 10.0.2.2:5432, which root in its VM reaches",
+              served, "the server never served",
+              lambda: failed_inside(first_said(f"reach {VM_HOST[0]}"), answers=found.get("host", False),
+                                    refused_reaches=True))
+        check("the server could not resolve a name", served, "the server never served",
+              lambda: None if (first_said(f"{ALIAS}__resolve") or "").startswith("failed")
+              else f"it said {first_said(f'{ALIAS}__resolve')!r}")
+        print("  (no neighbour check on VirtualBox: each VM sits behind a NAT of its own, so no other "
+              "workspace has an address the server could try)")
 
     if not live:
         check("the plan completed", served, "the server never served",
@@ -362,7 +440,10 @@ def report(checks) -> list[str]:
     return failed
 
 
-def docker_ready() -> str | None:
+def ready(provider_name: str = "docker") -> str | None:
+    """Why the named provider cannot run the example here, or None."""
+    if provider_name == "virtualbox":
+        return VM.ready()
     import subprocess
 
     try:
@@ -408,7 +489,7 @@ async def offline(store: str = "memory", provider_name: str = "fake", *, tenant:
     return checks
 
 
-def live():
+def live(provider_name: str = "docker"):
     from dotenv import load_dotenv
 
     from agentsdk import Persistence
@@ -425,11 +506,11 @@ def live():
                                              model=settings.default_model)
         try:
             model_id = f"m:{settings.default_model}"
-            chosen, neighbour = DockerProvider(), None
+            chosen, neighbour = provider(provider_name), None
             try:  # the neighbour made inside it, so whatever fails after removes it (round 2 NB2)
-                neighbour = await neighbour_of(chosen, TENANT, PROJECT)
+                neighbour = await neighbour_of(chosen, TENANT, PROJECT) if isinstance(chosen, DockerProvider) else None
                 network = the_network(chosen)
-                role = user_role(model_id, calls_for(chosen, network, neighbour[1]))
+                role = user_role(model_id, calls_for(chosen, network, neighbour[1] if neighbour else None))
                 runner = RecordingRunner({"m": client}, tools=[orchestrator_for(role).tool],
                                          workspace_provider=chosen, mcp_servers=[sandboxed_server(chosen)],
                                          persistence=persistence)
@@ -456,15 +537,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--offline", action="store_true", help="in memory, scripted models, FakeProvider")
-    mode.add_argument("--scripted", action="store_true", help="in memory, scripted models, Docker")
+    mode.add_argument("--scripted", action="store_true", help="in memory, scripted models, Docker (or --provider)")
+    parser.add_argument("--provider", choices=("docker", "virtualbox"), default="docker",
+                        help="the live provider (FR-237); --offline always uses FakeProvider")
     args = parser.parse_args()
-    if not args.offline and (why := docker_ready()) is not None:
+    if not args.offline and (why := ready(args.provider)) is not None:
         print(f"[SKIP] {why}")
         raise SystemExit(0)
     if args.offline or args.scripted:
-        checks = asyncio.run(offline(provider_name="fake" if args.offline else "docker"))
+        checks = asyncio.run(offline(provider_name="fake" if args.offline else args.provider))
     else:
-        checks = live()
+        checks = live(args.provider)
     failed = report(checks)
     if failed:
         raise SystemExit(f"failed: {failed}")

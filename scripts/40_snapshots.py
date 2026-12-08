@@ -10,10 +10,14 @@ snapshot remains (DECISION-bafa7be8).
 
 The application takes snapshots; no tool does (P5-D22), so every mode uses a scripted model.
 
+On VirtualBox (`--provider virtualbox`, FR-236) each workspace is its own VM and the snapshot is a
+file on the host that only the VMs' own tar writes and reads (P6-D64); every check is the same.
+
 Run it
   python scripts/40_snapshots.py             # PostgreSQL + Docker
   python scripts/40_snapshots.py --offline   # in memory, FakeProvider
   python scripts/40_snapshots.py --scripted  # in memory, Docker
+  python scripts/40_snapshots.py --scripted --provider virtualbox   # in memory, VirtualBox VMs
 
 Docker modes need Docker running and the image below on the host:
   docker pull python:3.12-alpine@sha256:6d43704baacd1bfbe7c295d7f13079d5d8104ed33568873133f8fc69980419df
@@ -22,10 +26,12 @@ Docker modes need Docker running and the image below on the host:
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
 import sys
 import uuid
+from pathlib import Path
 
 from agentsdk import AgentSpec, Message, Role, RunConfig, RunStatus, Runner
 from agentsdk.events import EventType
@@ -42,6 +48,16 @@ FAKE_IMAGE = "fake/workspace@sha256:" + "0" * 64
 TOOLS = ("run_command", "read_workspace_file", "write_workspace_file", "list_workspace")
 
 
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(Path(name).stem.replace("-", "_"), Path(__file__).parent / name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+VM = _load("vm/home.py")  # where scripts/vm/build_template.py left the template (FR-236)
+
+
 async def _mkdir_b(cmd):
     cmd.files.write("dir/b.txt", b"two")
     return 0
@@ -53,6 +69,8 @@ async def _link(cmd):
 
 
 def provider(name: str):
+    if name == "virtualbox":
+        return VM.provider()
     return DockerProvider() if name == "docker" else FakeProvider(commands={"sh": _mkdir_b, "ln": _link})
 
 
@@ -109,7 +127,8 @@ async def demonstrate(store_name: str, provider_name: str, tenant: str):
         load_dotenv()
         persistence = Persistence.postgres(normalise_database_url(os.environ["DATABASE_URL"]), create_schema=False)
     chosen, model = provider(provider_name), ScriptedModel()
-    image = IMAGE if provider_name == "docker" else FAKE_IMAGE
+    image = {"docker": IMAGE, "virtualbox": VM.image() if provider_name == "virtualbox" else None}.get(
+        provider_name, FAKE_IMAGE)
     runner = Runner({"scripted": model}, workspace_provider=chosen, persistence=persistence)
     checks = []
 
@@ -221,7 +240,10 @@ def report(checks) -> list[str]:
     return failed
 
 
-def docker_ready() -> str | None:
+def ready(provider_name: str = "docker") -> str | None:
+    """Why the named provider cannot run the example here, or None."""
+    if provider_name == "virtualbox":
+        return VM.ready()
     import subprocess
 
     try:
@@ -246,18 +268,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--offline", action="store_true", help="in memory, FakeProvider")
-    mode.add_argument("--scripted", action="store_true", help="in memory, Docker")
+    mode.add_argument("--scripted", action="store_true", help="in memory, Docker (or --provider)")
+    parser.add_argument("--provider", choices=("docker", "virtualbox"), default="docker",
+                        help="the live provider (FR-236); --offline always uses FakeProvider")
     args = parser.parse_args()
-    if not args.offline and (why := docker_ready()) is not None:
+    if not args.offline and (why := ready(args.provider)) is not None:
         print(f"[SKIP] {why}")
         raise SystemExit(0)
     if args.offline or args.scripted:
-        checks = asyncio.run(offline(provider_name="fake" if args.offline else "docker"))
+        checks = asyncio.run(offline(provider_name="fake" if args.offline else args.provider))
     else:
         from agentsdk.postgres import close_pools
 
         try:
-            checks, runs = asyncio.run(demonstrate("postgres", "docker", f"example-{uuid.uuid4().hex[:8]}"))
+            checks, runs = asyncio.run(demonstrate("postgres", args.provider, f"example-{uuid.uuid4().hex[:8]}"))
         finally:
             close_pools()
         print(f"\nrun ids (to remove the demo's rows, children included by parent): {' '.join(runs)}")

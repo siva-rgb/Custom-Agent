@@ -1,0 +1,22 @@
+{
+  "task": "M74-vm-snapshots-mcp",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_vm_snapshots_mcp.py tests/test_snapshots.py tests/test_sandboxed_mcp.py -q -p no:cacheprovider",
+  "started_at": "2026-12-08T08:10:30.146Z",
+  "observed_at": "2026-12-08T08:12:08.474Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "........................................................................ [ 44%]\r\n........................................................................ [ 88%]\r\n..................                                                       [100%]\r\n162 passed, 30 deselected in 92.77s (0:01:32)\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "22a1539b305cae678e711e9ca634d963bac80f5f",
+    "dirty": true
+  },
+  "source_hash": "d086c45f2fb5b8963bf9fe74eefbd08d62d3b429936086d147da9957d282adbb",
+  "environment": {
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "fcb3945b9ebf6e34f44d9dff7e504353f9755f574f371a65d7deda17222c7f81"
+}

@@ -172,21 +172,10 @@ def provider_with(stand, tmp_path) -> VirtualBoxProvider:
     return provider
 
 
-async def test_what_m74_brings_is_refused_by_name(tmp_path):
-    """FR-226; its egress refusal lifted at M73 (FR-232), tested in tests/test_vm_egress.py."""
-    stand = Stand()
-    provider = provider_with(stand, tmp_path)
-    with pytest.raises(WorkspaceUnavailable) as raised:
-        await provider.create(spec(from_snapshot="s1"), {})
-    assert str(raised.value) == "snapshots: not supported by virtualbox until M74"
-    handle = vb.WorkspaceHandle("w", spec())
-    for call in (provider.snapshot(handle, {}), provider.remove_snapshot("s1"),
-                 provider.server_launch(handle, "python", [])):
-        with pytest.raises(WorkspaceUnavailable) as raised:
-            await call
-        assert "until M74" in str(raised.value)
-    assert await provider.list_snapshots({}) == []
-    assert stand.calls == [], "a refusal reached VirtualBox"
+def test_release_is_not_provided(tmp_path):
+    """FR-226, its refusals lifted at M73 (FR-232) and M74 (FR-234, FR-235, tests/test_vm_snapshots_mcp.py):
+    `release` is not provided, as FR-205 allows."""
+    assert not hasattr(provider_with(Stand(), tmp_path), "release")
 
 
 async def test_a_spec_not_naming_this_template_is_refused_before_any_clone(tmp_path):

@@ -14,6 +14,10 @@ command only through a root-only file written from SSH's stdin, never on a comma
 Every `VBoxManage` and `ssh` call is an `asyncio` subprocess with an argument list, never a shell on
 the host; the remote command line is built here with `shlex.quote`. Imports only the standard
 library (NFR-71).
+
+A snapshot (M74, P6-D64) is a file on the host written by one VM's tar and read only by another's:
+the host keeps its bytes and never unpacks them. A sandboxed MCP server (P6-D66) runs in a VM of its
+own as a hardened unit, its stdio the SSH session's.
 """
 
 from __future__ import annotations
@@ -37,12 +41,13 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from ..errors import WorkspaceUnavailable
+from ..errors import WorkspaceRefused, WorkspaceUnavailable
 from ..handle import through
-from . import _REMOVE_ATTEMPTS, CommandOutcome, ServerLaunch, SnapshotHandle, WorkspaceHandle, WorkspaceSpec, charged
+from . import (_REMOVE_ATTEMPTS, SNAPSHOT_SECONDS, CommandOutcome, ServerLaunch, SnapshotHandle, WorkspaceHandle,
+               WorkspaceSpec, charged)
 from . import egress, normal_path
-from .docker import (_LIST, MAX_TRANSFER_BYTES, _Kept, _labelled, _recorded, _too_long, import_tar, read_reports,
-                     read_tar, ready_refusal)
+from .docker import (_LIST, _READ, MAX_TRANSFER_BYTES, TAIL_BYTES, _Kept, _labelled, _recorded, _too_long,
+                     import_tar, read_reports, read_tar, ready_refusal)
 
 MOUNT = "/workspace"
 USER = "agent"  # uid 1500 in the template, no sudo (FR-222)
@@ -90,6 +95,12 @@ NFT_RULES = (
     "  }\n"
     "}\n"
 )
+# P6-D65: a snapshot id that names a file and nothing else: no separator, no `..`, no leading dot.
+_SNAPSHOT_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}\Z")
+# P6-D65: packed by the VM's own tar as user `agent`, cut one byte past the bound it is given.
+SNAPSHOT_PACK = 'set -o pipefail; tar -C /workspace -cf - . | head -c "$1"'
+SNAPSHOT_UNPACK = ["tar", "-C", MOUNT, "-xpf", "-"]
+SERVER_PREFIX = "agentsdk-srv-"  # P6-D66: each sandboxed server's unit
 
 
 def vm_name(workspace_id: str) -> str:
@@ -121,11 +132,12 @@ def env_file(env: Mapping[str, str]) -> bytes:
     return "".join(lines).encode("utf-8")
 
 
-def unit_properties(spec: WorkspaceSpec, timeout: float) -> list[str]:
+def unit_properties(spec: WorkspaceSpec, timeout: float | None) -> list[str]:
     """P6-D54: every command unit's sandbox, exactly these; nothing a model or a spec can reach adds
     to them or takes one away. `RuntimeMaxSec` is a backstop past the command's own timeout, so a
-    unit whose host went away still ends. With egress the unit shares the VM's network, filtered to
-    its loopback, where the proxy is (P6-D61); the VM's nftables table narrows that to the proxy."""
+    unit whose host went away still ends; a sandboxed server has none (P6-D66). With egress the unit
+    shares the VM's network, filtered to its loopback, where the proxy is (P6-D61); the VM's
+    nftables table narrows that to the proxy."""
     network = ["IPAddressDeny=any", "IPAddressAllow=127.0.0.1"] if spec.egress else ["PrivateNetwork=yes"]
     return [
         f"User={USER}", f"Group={USER}", f"WorkingDirectory={MOUNT}",
@@ -136,7 +148,7 @@ def unit_properties(spec: WorkspaceSpec, timeout: float) -> list[str]:
         "ProtectProc=invisible",
         f"MemoryMax={spec.memory_bytes}", "MemorySwapMax=0", f"TasksMax={spec.pids}",
         f"CPUQuota={max(1, round(spec.cpus * 100))}%", "CPUAccounting=yes",
-        f"RuntimeMaxSec={math.ceil(timeout) + _BACKSTOP_SECONDS}",
+        *([] if timeout is None else [f"RuntimeMaxSec={math.ceil(timeout) + _BACKSTOP_SECONDS}"]),
     ]
 
 
@@ -168,6 +180,33 @@ def command_script(spec: WorkspaceSpec, unit: str, argv: list[str], nonce: str, 
         " ".join(q(arg) for arg in run),
         f"r=$(cat {result} 2>/dev/null); rm -f {result} {env_path}",
         f"printf '\\n%s %s %s\\n' {MARK} {nonce} \"$r\"",
+    ])
+
+
+def server_env_script(unit: str) -> str:
+    """P6-D66, run by root: a server's environment file written from stdin, root's alone."""
+    return f"umask 077; mkdir -p -m 0700 {_STATE} && cat > {_STATE}/{unit}.env"
+
+
+def server_script(spec: WorkspaceSpec, unit: str, command: str, args: list[str], has_env: bool) -> str:
+    """P6-D66, run by root's shell in the VM: every earlier server's unit killed and shown gone -- a
+    crash's restart (FR-125) -- then the server run as its own unit with every P6-D54 property but
+    `RuntimeMaxSec`, its stdio the session's, its environment file removed when it stops."""
+    q = shlex.quote
+    env_path = f"{_STATE}/{unit}.env"
+    props = [arg for prop in unit_properties(spec, None) for arg in ("-p", prop)]
+    props += ["-p", f"ExecStopPost=+/bin/rm -f {env_path}"]
+    if has_env:
+        props += ["-p", f"EnvironmentFile={env_path}"]
+    run = ["systemd-run", "--quiet", "--wait", "--pipe", "--expand-environment=no", f"--unit={unit}", *props, "--",
+           "/usr/bin/env", "--", command, *args]
+    earlier = f"'{SERVER_PREFIX}*.service'"
+    return "; ".join([
+        f"systemctl kill --signal=SIGKILL {earlier} 2>/dev/null",
+        f"for i in $(seq 50); do systemctl list-units --plain --no-legend --state=active {earlier} | grep -q . "
+        f"|| break; sleep 0.1; done",
+        f"systemctl reset-failed {earlier} 2>/dev/null",
+        "exec " + " ".join(q(arg) for arg in run),
     ])
 
 
@@ -322,20 +361,45 @@ class _Ended:
     cpu_seconds: float | None = None
 
 
+class _Spooled(_Kept):
+    """P6-D65: a stream written to `file` as it comes, counted, and of it only its tail kept in
+    memory, where the unit's line is read from."""
+
+    def __init__(self, file: Any) -> None:
+        super().__init__(0)
+        self.file = file
+
+    async def drain(self, stream: asyncio.StreamReader) -> None:
+        while chunk := await stream.read(_READ):
+            self.count += len(chunk)
+            self.file.write(chunk)
+            self.tail = (self.tail + chunk)[-TAIL_BYTES:]
+
+
+def snapshot_refusal(snapshot_id: str) -> str | None:
+    """P6-D65: why `snapshot_id` cannot name a snapshot's file, or None."""
+    if not isinstance(snapshot_id, str) or not _SNAPSHOT_ID.match(snapshot_id):
+        return f"snapshot id {snapshot_id!r} is not a plain name"
+    return None
+
+
 class VirtualBoxProvider:
     """FR-223: workspaces as VirtualBox VMs, linked clones of `template`, each command a hardened
     systemd unit inside one. `key_path` is the private key FR-222 made; the known-hosts file holding
-    the template's host key is beside it, `known_hosts`."""
+    the template's host key is beside it, `known_hosts`. Snapshots are kept in `snapshot_dir`,
+    `snapshots` beside the key unless named (P6-D64)."""
 
     name = "virtualbox"
     setup_seconds = SETUP_SECONDS  # FR-227
 
     def __init__(self, template: str, key_path: str | os.PathLike[str], *, vboxmanage: str | None = None,
-                 ssh: str = "ssh", max_connections: int = egress.MAX_CONNECTIONS) -> None:
+                 ssh: str = "ssh", max_connections: int = egress.MAX_CONNECTIONS,
+                 snapshot_dir: str | os.PathLike[str] | None = None) -> None:
         self._template = template
         self._max_connections = max_connections  # each proxy's, as DockerProvider's (FR-230)
         self._key = str(Path(key_path))
         self._known_hosts = str(Path(key_path).with_name("known_hosts"))
+        self._snapshots = Path(snapshot_dir) if snapshot_dir is not None else Path(key_path).with_name("snapshots")
         self._vboxmanage_path = vboxmanage
         self._ssh_name = ssh
         self._spaces: dict[str, _Space] = {}
@@ -413,9 +477,11 @@ class VirtualBoxProvider:
     # --- workspaces ------------------------------------------------------------------------------
 
     async def create(self, spec: WorkspaceSpec, labels: Mapping[str, str]) -> WorkspaceHandle:
-        # FR-226: what M74 brings, refused by name until then.
-        if spec.from_snapshot is not None:
-            raise WorkspaceUnavailable("snapshots: not supported by virtualbox until M74")
+        source = None
+        if spec.from_snapshot is not None:  # FR-234: one that does not exist fails before a VM is made
+            source = self._snapshot_tar(spec.from_snapshot)
+            if not source.is_file() or not source.with_suffix(".json").is_file():
+                raise WorkspaceUnavailable(f"snapshot {spec.from_snapshot} does not exist")
         refusal = env_refusal(spec.env)
         if refusal is not None:
             raise WorkspaceUnavailable(refusal)
@@ -450,6 +516,8 @@ class VirtualBoxProvider:
                                                    f"{_BOOT_SECONDS:.0f} s, {_BOOTS} times") from None
                     self._spaces.pop(workspace_id, None)
                     await through(self._destroy(name))
+            if source is not None:
+                await self._restore(space, source)
             if spec.egress:
                 await self._start_proxy(space)
         except BaseException:
@@ -654,19 +722,112 @@ class VirtualBoxProvider:
                 raise
         self._spaces[handle.workspace_id] = space
 
-    # --- what M74 brings (FR-226) ----------------------------------------------------------------
+    # --- snapshots (FR-234, P6-D64, P6-D65) ------------------------------------------------------
+
+    def _snapshot_tar(self, snapshot_id: str) -> Path:
+        if (why := snapshot_refusal(snapshot_id)) is not None:
+            raise WorkspaceUnavailable(why)
+        return self._snapshots / f"{snapshot_id}.tar"
 
     async def snapshot(self, handle: WorkspaceHandle, labels: Mapping[str, str]) -> SnapshotHandle:
-        raise WorkspaceUnavailable("snapshots: not supported by virtualbox until M74")
+        """The workspace measured as `size` measures it, then packed by its VM's own tar into a file
+        on the host, cut past the measure plus tar's headers; listed only once whole."""
+        space = self._space(handle)
+        snapshot_id = labels["agentsdk.snapshot"]
+        target = self._snapshot_tar(snapshot_id)
+        size = await self.size(handle)
+        if size > handle.spec.max_workspace_bytes:
+            raise WorkspaceRefused(f"the workspace holds {size} B, past max_workspace_bytes "
+                                   f"({handle.spec.max_workspace_bytes} B): nothing was copied")
+        bound = size + size // 4 + 2**20
+        partial = target.with_suffix(".tar.part")
+        await asyncio.to_thread(self._snapshots.mkdir, parents=True, exist_ok=True)
+        try:
+            with open(partial, "wb") as file:
+                out = _Spooled(file)
+                ended = await self._internal(space, ["bash", "-c", SNAPSHOT_PACK, "bash", str(bound + 1)], out=out,
+                                             timeout=SNAPSHOT_SECONDS - _CLI_SECONDS)
+                file.truncate(out.count)  # the unit's own line after the tar is not the snapshot's
+            if out.count > bound:
+                raise WorkspaceUnavailable(f"the snapshot passed {bound} B, its workspace's measure and tar's "
+                                           f"headers: it is not kept")
+            if ended.killed is not None or ended.exit_code != 0:
+                raise WorkspaceUnavailable(f"the snapshot's tar ended with exit code {ended.exit_code}, "
+                                           f"killed {ended.killed}")
+            os.replace(partial, target)
+            meta = target.with_suffix(".json")
+            with open(meta.with_suffix(".json.part"), "w", encoding="utf-8") as file:
+                json.dump({"labels": dict(labels), "size_bytes": size}, file, sort_keys=True)
+            os.replace(meta.with_suffix(".json.part"), meta)  # written last: listed only once whole
+        except BaseException:
+            await through(asyncio.to_thread(self._unlink_snapshot, snapshot_id))
+            raise
+        return SnapshotHandle(snapshot_id, MappingProxyType(dict(labels)), size)
+
+    async def _restore(self, space: _Space, source: Path) -> None:
+        """FR-234: a snapshot's file given to the new VM's own tar, as user `agent`, in a hardened
+        unit; never held in memory, never unpacked on the host."""
+        try:
+            ended = await self._internal(space, SNAPSHOT_UNPACK, stdin=source, timeout=SNAPSHOT_SECONDS)
+        except OSError as exc:
+            raise WorkspaceUnavailable(f"the snapshot could not be read: {type(exc).__name__}") from None
+        if ended.killed is not None or ended.exit_code != 0:
+            raise WorkspaceUnavailable(f"the snapshot's restore ended with exit code {ended.exit_code}, "
+                                       f"killed {ended.killed}")
+        if not source.with_suffix(".json").is_file():
+            raise WorkspaceUnavailable(f"snapshot {source.stem} was removed while it was copied")
+
+    def _unlink_snapshot(self, snapshot_id: str) -> None:
+        """Its labels first, so it is no longer listed, then its bytes and any part left."""
+        tar = self._snapshot_tar(snapshot_id)
+        for path in (tar.with_suffix(".json"), tar.with_suffix(".json.part"), tar, tar.with_suffix(".tar.part")):
+            with contextlib.suppress(FileNotFoundError):
+                path.unlink()
 
     async def remove_snapshot(self, snapshot_id: str) -> None:
-        raise WorkspaceUnavailable("snapshots: not supported by virtualbox until M74")
+        for attempt in range(_REMOVE_ATTEMPTS):  # a file being read cannot be removed on Windows
+            try:
+                await asyncio.to_thread(self._unlink_snapshot, snapshot_id)
+                return
+            except PermissionError:
+                await asyncio.sleep(0.5 * (attempt + 1))
+        raise WorkspaceUnavailable("the snapshot's file could not be removed")
 
     async def list_snapshots(self, labels: Mapping[str, str]) -> list[SnapshotHandle]:
-        return []
+        def listed() -> list[SnapshotHandle]:
+            found = []
+            for meta in sorted(self._snapshots.glob("*.json")) if self._snapshots.is_dir() else ():
+                try:
+                    tags = json.loads(meta.read_text(encoding="utf-8"))["labels"]
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue  # being written or removed: found again by the next listing
+                if (isinstance(tags, dict) and tags.get("agentsdk.snapshot") == meta.stem
+                        and meta.with_suffix(".tar").is_file() and _labelled(tags, labels)):
+                    found.append(SnapshotHandle(meta.stem, MappingProxyType(dict(tags))))
+            return found
+
+        return await asyncio.to_thread(listed)
+
+    # --- sandboxed MCP servers (FR-235, P6-D66) ---------------------------------------------------
 
     async def server_launch(self, handle: WorkspaceHandle, command: str, args: list[str]) -> ServerLaunch:
-        raise WorkspaceUnavailable("sandboxed MCP servers: not supported by virtualbox until M74")
+        """The SSH client the MCP client starts: the server run in its own VM as P6-D66 states. With
+        egress its proxy URL carries a token that names no command (DECISION-61aed587)."""
+        space = self._space(handle)
+        assigned: dict[str, str] = {}
+        if space.proxy is not None:
+            url = f"http://{egress.USER}:{secrets.token_hex(16)}@127.0.0.1:{egress.PORT}"
+            assigned = {"HTTPS_PROXY": url, "https_proxy": url}
+        env = env_file({**handle.spec.env, **assigned})
+        unit = f"{SERVER_PREFIX}{uuid.uuid4().hex}"
+        ssh = self._ssh_args(space.port, server_script(handle.spec, unit, command, list(args), bool(env)))
+        if _too_long(ssh):
+            raise WorkspaceUnavailable("the server's ssh command line would pass the 32,767 characters Windows allows")
+        if env:  # its own call's stdin, never a command line (P6-D55); removed when the unit stops
+            code, _, _ = await self._call(self._ssh_args(space.port, server_env_script(unit)), stdin=env)
+            if code != 0:
+                raise WorkspaceUnavailable(f"the server's environment could not be written (exit {code})")
+        return ServerLaunch(ssh[0], tuple(ssh[1:]), None, None)
 
     # --- commands (FR-224) -----------------------------------------------------------------------
 
@@ -714,29 +875,43 @@ class VirtualBoxProvider:
             limit="memory_bytes" if ended.killed == "limit" else None,
             cpu_seconds=charged(ended.cpu_seconds, ended.killed, duration, handle.spec.cpus))
 
-    async def _internal(self, space: _Space, argv: list[str], *, stdin: bytes = b"", keep: int = 4096,
-                        timeout: float = _CLI_SECONDS) -> _Ended:
+    async def _internal(self, space: _Space, argv: list[str], *, stdin: bytes | Path = b"", keep: int = 4096,
+                        timeout: float = _CLI_SECONDS, out: _Kept | None = None) -> _Ended:
         """A command of the provider's own -- a listing, a measure, a transfer -- run as a model's
-        command is, in its own hardened unit."""
+        command is, in its own hardened unit. `stdin` may be a file, streamed; `out` a sink of its own."""
         command = _Command(f"agentsdk-{uuid.uuid4().hex}")
         nonce = secrets.token_hex(16)
         args = self._ssh_args(space.port, command_script(space.handle.spec, command.unit, argv, nonce, 0, timeout))
-        return await self._contained(space, command, args, nonce, stdin=stdin, timeout=timeout, keep=keep)
+        return await self._contained(space, command, args, nonce, stdin=stdin, timeout=timeout, keep=keep, out=out)
 
-    async def _contained(self, space: _Space, command: _Command, args: list[str], nonce: str, *, stdin: bytes,
-                         timeout: float, keep: int) -> _Ended:
+    async def _contained(self, space: _Space, command: _Command, args: list[str], nonce: str, *,
+                         stdin: bytes | Path, timeout: float, keep: int, out: _Kept | None = None) -> _Ended:
         """One command's life over SSH: started, read to its end, its unit killed on a timeout or a
         cancel -- and whatever ends this call, a cancellation included, killed before it returns."""
         started = time.monotonic()
-        out, err = _Kept(keep), _Kept(keep)
-        process = await self._spawn(args)
+        out, err = out if out is not None else _Kept(keep), _Kept(keep)
+        source = open(stdin, "rb") if isinstance(stdin, Path) else None  # raises here, before any process
+        try:
+            process = await self._spawn(args)
+        except BaseException:
+            if source is not None:
+                source.close()
+            raise
         finished = False
         try:
             async def feed() -> None:
                 with contextlib.suppress(OSError):
-                    if stdin:
-                        process.stdin.write(stdin)
-                        await process.stdin.drain()
+                    try:
+                        if source is not None:
+                            while chunk := source.read(_READ):
+                                process.stdin.write(chunk)
+                                await process.stdin.drain()
+                        elif stdin:
+                            process.stdin.write(stdin)
+                            await process.stdin.drain()
+                    finally:
+                        if source is not None:
+                            source.close()
                     process.stdin.close()
 
             talking = asyncio.ensure_future(asyncio.gather(feed(), out.drain(process.stdout),
@@ -779,6 +954,8 @@ class VirtualBoxProvider:
             end = ending(line)
             return _Ended(end.exit_code, out, err, end.killed, end.cpu_seconds)
         finally:
+            if source is not None:
+                source.close()  # a feed never started leaves it open, and Windows then keeps the file
             if not finished:
                 await through(self._abandoned(space, command.unit, process))
 

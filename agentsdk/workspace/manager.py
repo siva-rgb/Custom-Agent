@@ -349,10 +349,12 @@ class RunWorkspace:
         if self.handle is not None:
             return self.handle
         # The setup has a bound of its own, inside the tools' deadline, so a command that starts
-        # ends by its own timeout and never by the executor's (DECISION-e799700b).
-        deadline = time.monotonic() + self._manager.setup_seconds
+        # ends by its own timeout and never by the executor's (DECISION-e799700b); FR-238: a
+        # snapshot's copy has its bound too.
+        bound = self._manager.setup_bound(self.spec)
+        deadline = time.monotonic() + bound
         try:
-            async with asyncio.timeout(self._manager.setup_seconds):
+            async with asyncio.timeout(bound):
                 if not _under_way(space.creating):
                     # Cancellable, both: what dead Runners left is reaped, then a slot is waited
                     # for (FR-151, FR-152). Only the creation, once begun, is waited out by a
@@ -373,7 +375,7 @@ class RunWorkspace:
                         space.creating = asyncio.ensure_future(self._create())
                         self._manager.slots.release(space)
         except TimeoutError:
-            raise _not_ready(self._manager.setup_seconds) from None
+            raise _not_ready(bound) from None
         if self.removed or self.detached or space.creating is None:
             raise WorkspaceUnavailable("this run's workspace was removed")
         if self.handle is not None:
@@ -388,7 +390,7 @@ class RunWorkspace:
             raise
         if not creating.done():
             # Left to finish: it is the space's, which the run's end or aclose() removes.
-            raise _not_ready(self._manager.setup_seconds)
+            raise _not_ready(bound)
         return await through(creating)
 
     async def reattach(self, workspace_id: str) -> bool:
@@ -765,6 +767,11 @@ class WorkspaceManager:
         self.snapshots: dict[str, tuple[str, str, bool, str]] = {}
         # FR-193: the workspaces of runs aclose() detached, which its closing sweep leaves alone.
         self.spared: set[str] = set()
+
+    def setup_bound(self, spec: WorkspaceSpec) -> float:
+        """FR-238 (M74, P6-D68): a workspace started from a snapshot is given the copy's bound on top
+        of the setup bound, as taking one is, so what can be taken can be started from."""
+        return self.setup_seconds + (SNAPSHOT_SECONDS if spec.from_snapshot is not None else 0.0)
 
     def for_servers(self) -> WorkspaceManager:
         """FR-165: the manager a sandboxed server's engine is given -- this one's provider, store,

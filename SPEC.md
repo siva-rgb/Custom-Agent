@@ -1925,7 +1925,8 @@ VirtualBox 7.0.8, Ubuntu 24.04 cloud image checked against Ubuntu's published SH
 - FR-225: **Files** (M71). `import_`, `export`, `list` and `size` move tar streams over SSH and read
   the workspace as `DockerProvider` does, through the same host-side checks (P5-D8, FR-143): regular
   files and directories only, the same bounds, the same errors.
-- FR-226: **Not yet** (M71, P6-D50; its egress refusal lifted by FR-232 at M73). On
+- FR-226: **Not yet** (M71, P6-D50; its egress refusal lifted by FR-232 at M73, its snapshot and
+  sandboxed MCP refusals by FR-234 and FR-235 at M74). On
   `VirtualBoxProvider` a spec with `egress` fails the
   workspace `WorkspaceUnavailable("egress: not supported by virtualbox until M73")`; `snapshot`,
   `remove_snapshot` and a spec's `from_snapshot` raise it naming M74, and `list_snapshots` returns
@@ -1989,6 +1990,51 @@ session that started it.
   the proxy reached, the host's port, the NAT's DNS and the SSH server each answer it. There is no
   neighbour check: each VM sits behind a NAT of its own, so no other workspace has an address it
   could try; the example says so in place of the check.
+
+#### M74: snapshots and sandboxed MCP servers on a VM
+
+**The study** (2026-12-07, two workspace VMs from M72's template, booted together in 86 s). A
+workspace holding a 20 MB random file, a folder of mode 0750, a name with spaces, a relative link
+and a link to `/etc/passwd` was packed by the VM's `tar -cf - .` in a hardened unit (P6-D54) and its
+stream read on the host: 20,008,960 B in 5.7 s. The same stream, given to `tar -xpf -` in a hardened
+unit of the second VM, was written in 4.4 s: both links came back as links with their targets, the
+mode, the owner `agent`, the name and the file's SHA-256 unchanged, and `size` read the same on
+both. A stdio program run over SSH as `systemd-run --wait --pipe` of a hardened unit answered three
+JSON lines, the first 1.5 s after the SSH client started; its stdin's end ended it and its unit; the
+SSH client killed ended the unit within 5 s. M73's study found that a unit which reads no stdin
+outlives its SSH session.
+
+| Decision | Choice (P6-D64 to P6-D68, 2026-12-07) |
+|---|---|
+| P6-D64 Where a snapshot lives | On the host, as a file the provider owns, not inside VirtualBox: a VM's snapshot belongs to its VM and goes with it, and a linked clone of one pins its VM, while FR-168's snapshot outlives its workspace. `VirtualBoxProvider(..., snapshot_dir=None)` keeps each as `<snapshot_id>.tar` beside a `<snapshot_id>.json` holding its labels and size, in `snapshots` beside the key unless named. The tar is written by the VM's own `tar` and read only by another VM's: the host stores its bytes and never unpacks them, so links come back as links, as Docker's `cp -a` keeps them (P5-D24). Declared: a tenant's snapshot is a file on the host's disk under the provider's folder, readable by the account that runs the SDK. |
+| P6-D65 Taking and starting from one | `snapshot` measures the workspace as `size` does, then streams its `tar -C /workspace -cf - .`, run in a hardened unit, into `<snapshot_id>.tar.part`, cut and failed past the measured size plus a quarter plus 1 MiB (tar's headers), and moves it into place, its `.json` written last, so a half-written snapshot is never listed. `create` with `from_snapshot` boots its VM, then streams the file into `tar -C /workspace -xpf -` in a hardened unit, as user `agent`; FR-169's bound is the manager's, unchanged. Neither holds the snapshot in memory. A snapshot id that is not a plain name (letters, digits, `.`, `_`, `-`, not starting with `.`) is refused before any path is made. |
+| P6-D66 A sandboxed MCP server | Its own workspace VM, as on Docker it is its own container over its own volume (P5-D21): `server_launch` returns the SSH client, key-only with the host key pinned (P6-D55), running the server as `systemd-run --wait --pipe` of a transient unit `agentsdk-srv-<uuid>` with every P6-D54 property but `RuntimeMaxSec` (a server lives as long as its `Runner` holds it), its `env` through a root-only file written over SSH's stdin first, and its stdio the SSH session's. A restart after a crash (FR-125) kills every earlier `agentsdk-srv-*` unit of its VM first. With egress it gets a proxy URL whose token names no command, so its connections are recorded with none (DECISION-61aed587). Its VM is removed with it, which ends a server that ignores its stdin's end. Declared: a sandboxed server on a VM costs its `Runner` a VM's boot, about a minute, when it connects. |
+| P6-D68 A start from a snapshot | Bounded by the setup bound plus `SNAPSHOT_SECONDS`, the bound taking a snapshot already has, wherever the manager bounds a creation, and the workspace tools' deadline with it (DECISION-e799700b); every other start keeps P6-D57's bound. Measured (2026-12-07): a 2,097,156,096 B snapshot was taken in 335 s and started from in 238 s, boot included; a 3,040,874,496 B one was taken in 486 s, inside taking's bound, and started from in 303 s, past the 300 s setup bound alone, its file's digest unchanged. Without this, a snapshot could be taken that no workspace could start from, and Docker's copy had 120 s. The manager does it, so it holds for every provider (owner, 2026-12-07). |
+| P6-D67 Process | Lighter, as P6-D63: one review round. M74's gates are unit, regression, Docker (the increment's exit) and `vm`. Replay (M63 to M67) follows it. |
+
+- FR-234: **Snapshots on a VM** (M74, P6-D64, P6-D65). `VirtualBoxProvider.snapshot`,
+  `remove_snapshot` and `list_snapshots` act as P6-D64 and P6-D65 state, and `create` with a spec's
+  `from_snapshot` starts the workspace as the snapshot's copy; FR-168's and FR-169's rules hold
+  unchanged through the manager: the size refusal, the records, release, reaping and the tenancy
+  check. A snapshot that does not exist fails the workspace `WorkspaceUnavailable` before its VM is
+  made; a copy that fails, in either direction, fails its call `WorkspaceUnavailable`, naming why,
+  and leaves no file and no VM of its own behind. FR-226 no longer refuses snapshots.
+- FR-235: **Sandboxed MCP servers on a VM** (M74, P6-D66). `McpServer(..., workspace=...)` with a
+  `Runner` on `VirtualBoxProvider` runs its server as P6-D66 states; FR-164 to FR-166 hold
+  unchanged: its files imported first, its workspace recorded scope `server` with no run, its
+  lifetime its `Runner`'s, its results untrusted MCP content, and its egress only its spec's. A
+  server command line past the 32,767 characters Windows allows fails `WorkspaceUnavailable`. FR-226
+  no longer refuses sandboxed MCP servers.
+- FR-236: **Example 40 on a VM** (M74). `scripts/40_snapshots.py` takes `--provider virtualbox`,
+  and every FR-170 check holds on it live.
+- FR-237: **Example 39 on a VM** (M74). `scripts/39_sandboxed_mcp.py` takes `--provider
+  virtualbox`. Every FR-167 check holds on it live, the host check probing `10.0.2.2:5432`, each
+  with its control run as root in the VM outside the server's unit. There is no neighbour check,
+  for M73's reason (FR-233); the example says so in place of the check.
+- FR-238: **A start from a snapshot's bound** (M74, P6-D68). A run's workspace whose spec names
+  `from_snapshot` is ready within the provider's setup bound plus `SNAPSHOT_SECONDS`, or fails
+  `WorkspaceUnavailable` naming that sum; its workspace tools' deadline is computed from the same
+  sum. Every other workspace keeps the setup bound and the deadline it had.
 
 ## Non-functional requirements
 
@@ -2151,7 +2197,7 @@ session that started it.
 - Phase 5A's second increment delegates one level only: a child has no delegation tool and returns text, not files (P5A-D16, P5A-D17). There are no loop nodes and no change to orchestrated plans (P5A-D3). A child's reservation is a fixed share of its parent's remainder, never a sum the model chooses (P5A-D15). Resuming a delegating run is Phase 6.
 - Token streaming (FR-220, FR-221) streams assistant text only: no tool-call arguments, no reasoning text, no deltas of a compaction or a child, and none stored or replayed.
 - Structured output (FR-216, FR-217) returns no typed object and never rewrites a caller's schema to fit a provider's strict subset.
-- Phase 6's increment 4 has one VM backend, VirtualBox, and no cloud VM, no pool of booted VMs, no Windows guest and no desktop or screen tool. Until M74 a VM workspace has no snapshot and no sandboxed MCP server (P6-D50); from M73 its egress is HTTPS through a proxy inside the VM (P6-D60). It does not adopt a VM another `Runner` powered off; recovery uses `list_owned` as it finds the VM.
+- Phase 6's increment 4 has one VM backend, VirtualBox, and no cloud VM, no pool of booted VMs, no Windows guest and no desktop or screen tool. From M73 a VM workspace's egress is HTTPS through a proxy inside the VM (P6-D60); from M74 its snapshots are files on the host (P6-D64) and a sandboxed MCP server takes a VM of its own, about a minute's boot (P6-D66). It does not adopt a VM another `Runner` powered off; recovery uses `list_owned` as it finds the VM.
 - None of the three Stage 2 products is built or started.
 - M8 adds no SDK capability. Examples that reach toward later phases (MCP, delegation) bridge or record by hand and say that they do.
 - M9 measures and records cost; it enforces no budget. ADR-06's ceilings and reservations are Phase 2.
@@ -2672,6 +2718,17 @@ found the defects, turned into assertions.
   `VirtualBoxProvider` with its controls, every connection recorded with its event and no token, and
   no VM left after `aclose()`; a workspace without egress still sees `lo` only. Docker: example 38
   still holds every FR-163 check.
+- AC-131: FR-234 to FR-238. Offline: the snapshot and restore commands and the server's SSH and unit
+  argument lists are checked exactly; a snapshot id that is not a plain name is refused before any
+  path is made; a copy cut past its bound, or failing either way, leaves no file and no VM; a
+  `.part` file is never listed; a server restart kills the earlier unit first; a start from a
+  snapshot slower than the setup bound but inside FR-238's sum is ready, one past the sum is not
+  ready and names it, a plain start keeps the setup bound, and both places a `Runner` builds
+  workspace tools give them FR-238's deadline; examples 39 and 40 pass on `FakeProvider`. Live, marked `vm`: a workspace holding links, modes, a name with spaces
+  and a large file is snapshotted, changed, and a second workspace started from the snapshot
+  reads the state at the snapshot, links as links; example 40 holds every FR-170 check and
+  example 39 every FR-237 check on `VirtualBoxProvider`, with no VM and no snapshot file left
+  after `aclose()` and release. Docker: examples 39 and 40 still hold every check.
 
 ## Risks
 

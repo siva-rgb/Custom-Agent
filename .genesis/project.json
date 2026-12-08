@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-12-07T02:19:30.298Z"
+    "updated_at": "2026-12-08T15:18:55.113Z"
   },
   "policy": {
     "ponytail": "full",
@@ -23,19 +23,19 @@
     }
   },
   "lifecycle": {
-    "phase": "verify",
+    "phase": "build",
     "status": "ready",
     "active_task": null,
     "blocker": null,
-    "next_action": "Review completed work and choose the next bounded outcome."
+    "next_action": "Add the next approved implementation task."
   },
   "commands": {},
   "workflow": {
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-12-06T03:22:46.654Z",
-      "source_hash": "957f46b3a8a99c8fe0f4c31c50f6cb2ca432df10792ef826c164b5459155a88c",
+      "at": "2026-12-08T15:16:37.380Z",
+      "source_hash": "3bfc3b2aa6865fe66ab799e561dc9428fe11adc4a7a82a127f8dc6afdec08d2f",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -73,6 +73,7 @@
         "AC-129",
         "AC-13",
         "AC-130",
+        "AC-131",
         "AC-14",
         "AC-15",
         "AC-16",
@@ -317,6 +318,11 @@
         "FR-231",
         "FR-232",
         "FR-233",
+        "FR-234",
+        "FR-235",
+        "FR-236",
+        "FR-237",
+        "FR-238",
         "FR-24",
         "FR-25",
         "FR-26",
@@ -474,14 +480,14 @@
       ]
     },
     "plan_check": {
-      "at": "2026-12-06T03:27:24.268Z",
-      "source_hash": "bc484ad5ee5ad0d40f29dd77f5ffdc9367d35bb9e679dcd1886ee4ed3b330026"
+      "at": "2026-12-08T15:16:37.763Z",
+      "source_hash": "f696cc48f6e89946f9ed3af00818d3b9c79d108ee20fa336533e0e341e276987"
     },
     "plan_approval": {
-      "human": "siva-rgb",
-      "reason": "Owner said \"approve the M73 plan\" on 2026-12-06: task M73-vm-egress with unit, regression, docker, vm and independent-review gates",
-      "at": "2026-12-06T03:27:54.102Z",
-      "source_hash": "bc484ad5ee5ad0d40f29dd77f5ffdc9367d35bb9e679dcd1886ee4ed3b330026"
+      "human": "siva-rgb (owner)",
+      "reason": "Plan re-approved with the spec: FR-238 added to completed task M74-vm-snapshots-mcp's requirements by the owner's choice (a)",
+      "at": "2026-12-08T15:16:37.950Z",
+      "source_hash": "f696cc48f6e89946f9ed3af00818d3b9c79d108ee20fa336533e0e341e276987"
     }
   },
   "artifacts": [
@@ -527,6 +533,7 @@
         "AC-129",
         "AC-13",
         "AC-130",
+        "AC-131",
         "AC-14",
         "AC-15",
         "AC-16",
@@ -771,6 +778,11 @@
         "FR-231",
         "FR-232",
         "FR-233",
+        "FR-234",
+        "FR-235",
+        "FR-236",
+        "FR-237",
+        "FR-238",
         "FR-24",
         "FR-25",
         "FR-26",
@@ -926,12 +938,12 @@
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "957f46b3a8a99c8fe0f4c31c50f6cb2ca432df10792ef826c164b5459155a88c",
+      "source_hash": "3bfc3b2aa6865fe66ab799e561dc9428fe11adc4a7a82a127f8dc6afdec08d2f",
       "approval": {
-        "human": "siva-rgb",
-        "reason": "Owner approved the M73 specification (P6-D60 to P6-D63, FR-230 to FR-233, AC-130) on 2026-12-06: \"approve M73 spec and go ahead\"",
-        "at": "2026-12-06T03:27:14.683Z",
-        "source_hash": "957f46b3a8a99c8fe0f4c31c50f6cb2ca432df10792ef826c164b5459155a88c"
+        "human": "siva-rgb (owner)",
+        "reason": "Owner re-approved the M74 specification after FR-238 was added: P6-D64 to P6-D68, FR-234 to FR-238, AC-131 (a start from a snapshot gets the copy's bound on top of the setup bound)",
+        "at": "2026-12-08T15:16:37.545Z",
+        "source_hash": "3bfc3b2aa6865fe66ab799e561dc9428fe11adc4a7a82a127f8dc6afdec08d2f"
       }
     }
   ],
@@ -4965,6 +4977,22 @@
       "source": "M73 gates 2026-12-06/07",
       "tags": [],
       "recorded_at": "2026-12-06T22:32:20.537Z"
+    },
+    {
+      "id": "KNOWLEDGE-ea6cc891",
+      "title": "VM snapshot restore throughput (M74, FR-238)",
+      "text": "Restoring a snapshot into a VirtualBox VM runs at about 10 MB/s here: 2,097,156,096 B taken in 335 s and started in 238 s; 3,040,874,496 B taken in 486 s and started in 303 s, past the old 300 s setup bound, digest unchanged. Before FR-238 the setup bound capped restores at about 2.5 GB; since FR-238 a start from a snapshot has SETUP_SECONDS + SNAPSHOT_SECONDS (900 s).",
+      "source": "M74 live probe restore_past_300.py, 2026-12-08; SPEC P6-D68",
+      "tags": [],
+      "recorded_at": "2026-12-08T15:18:54.924Z"
+    },
+    {
+      "id": "KNOWLEDGE-582f2959",
+      "title": "Docker Desktop CPU spin fails the Docker and VM gates (M74)",
+      "text": "First M74 gate run: Docker Desktop's UI spun at about 5 cores with 0.6 GB RAM available; the Docker gate ran 3:55 against M73's 2:42 with 7 example 50 failures, and the VM gate had 3 example 36 failures. After restarting Docker Desktop, wsl --shutdown and dropping the WSL page cache, the rerun passed every gate at normal speed (docker 2:38, vm 1:25). Sample Docker Desktop's CPU, not only its memory, before a gate.",
+      "source": "M74 gate runs 2026-12-07 and 2026-12-08",
+      "tags": [],
+      "recorded_at": "2026-12-08T15:18:55.112Z"
     }
   ],
   "tasks": [
@@ -4986,10 +5014,10 @@
           "mandatory": true,
           "status": "pass",
           "evidence": {
-            "human": "siva-rgb",
-            "reason": "Owner approved the M73 specification (P6-D60 to P6-D63, FR-230 to FR-233, AC-130) on 2026-12-06: \"approve M73 spec and go ahead\"",
-            "source_hash": "1fe6d2d6cf5a1a0faba975a4807de2713bdf284ebb50996b24eab7955e13bf7b",
-            "observed_at": "2026-12-06T03:27:14.683Z"
+            "human": "siva-rgb (owner)",
+            "reason": "Owner re-approved the M74 specification after FR-238 was added: P6-D64 to P6-D68, FR-234 to FR-238, AC-131 (a start from a snapshot gets the copy's bound on top of the setup bound)",
+            "source_hash": "d086c45f2fb5b8963bf9fe74eefbd08d62d3b429936086d147da9957d282adbb",
+            "observed_at": "2026-12-08T15:16:37.545Z"
           }
         }
       ],
@@ -4999,7 +5027,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-12-06T03:27:14.683Z"
+      "updated_at": "2026-12-08T15:16:37.545Z"
     },
     {
       "id": "M1-primitives",
@@ -10198,6 +10226,93 @@
       "limitations": [],
       "created_at": "2026-12-06T03:27:24.069Z",
       "updated_at": "2026-12-07T02:19:30.297Z"
+    },
+    {
+      "id": "M74-vm-snapshots-mcp",
+      "outcome": "A VM workspace is snapshotted and restored, links as links, through files on the host that only VMs read and write, and a sandboxed MCP server runs in a VM of its own; examples 39 and 40 hold every check on VirtualBox",
+      "state": "done",
+      "risk": "high",
+      "owner": null,
+      "scope": [],
+      "dependencies": [],
+      "requirements": [
+        "FR-234",
+        "FR-235",
+        "FR-236",
+        "FR-237",
+        "FR-238",
+        "NFR-71",
+        "AC-131"
+      ],
+      "gates": [
+        {
+          "id": "unit",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_vm_snapshots_mcp.py tests/test_snapshots.py tests/test_sandboxed_mcp.py -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M74-vm-snapshots-mcp-unit.json",
+            "source_hash": "d086c45f2fb5b8963bf9fe74eefbd08d62d3b429936086d147da9957d282adbb",
+            "hash": "fcb3945b9ebf6e34f44d9dff7e504353f9755f574f371a65d7deda17222c7f81",
+            "observed_at": "2026-12-08T08:12:08.474Z"
+          }
+        },
+        {
+          "id": "regression",
+          "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M74-vm-snapshots-mcp-regression.json",
+            "source_hash": "d086c45f2fb5b8963bf9fe74eefbd08d62d3b429936086d147da9957d282adbb",
+            "hash": "d15f33842d1842c533282557e2c5cc084d14338a092a0193de59072ad876011e",
+            "observed_at": "2026-12-08T11:06:41.457Z"
+          }
+        },
+        {
+          "id": "docker",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py -m docker -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M74-vm-snapshots-mcp-docker.json",
+            "source_hash": "d086c45f2fb5b8963bf9fe74eefbd08d62d3b429936086d147da9957d282adbb",
+            "hash": "aa02e19b40658c630aea03a3db6e5ee7b943c1390d1edea178bbda379673b2d7",
+            "observed_at": "2026-12-08T13:44:59.782Z"
+          }
+        },
+        {
+          "id": "vm",
+          "command": ".venv\\Scripts\\python.exe -m pytest tests/test_vm_provider.py tests/test_vm_workspace.py tests/test_vm_egress.py tests/test_vm_snapshots_mcp.py -m vm -q -p no:cacheprovider",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M74-vm-snapshots-mcp-vm.json",
+            "source_hash": "d086c45f2fb5b8963bf9fe74eefbd08d62d3b429936086d147da9957d282adbb",
+            "hash": "4cbb9e7d63a76c35d60fa5fd752d2fbe6aa7f766eebc97fb1e8c806f276ab825",
+            "observed_at": "2026-12-08T15:10:05.350Z"
+          }
+        },
+        {
+          "id": "independent-review",
+          "command": "",
+          "mandatory": true,
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "Owner approved the M74 change set after all four gates passed at source hash d086c45f: unit 162, regression 4634, docker 250, vm 38; includes FR-238 (P6-D68, a start from a snapshot gets SNAPSHOT_SECONDS on top of the setup bound)",
+            "source_hash": "d086c45f2fb5b8963bf9fe74eefbd08d62d3b429936086d147da9957d282adbb",
+            "observed_at": "2026-12-08T15:16:24.770Z"
+          }
+        }
+      ],
+      "next_action": "Run the task pre-flight.",
+      "blocker": null,
+      "notes": [],
+      "failures": [],
+      "limitations": [],
+      "created_at": "2026-12-07T02:46:10.215Z",
+      "updated_at": "2026-12-08T15:16:24.996Z"
     }
   ],
   "learning_proposals": [],
@@ -12667,6 +12782,15 @@
       "task": "M73-vm-egress",
       "human": "siva-rgb",
       "reason": "Owner reviewed the M73 diff and gate proof (unit 186, regression 4598, docker 250, vm 32) and approved: egress on VirtualBox VMs through an in-VM proxy, and the stop-before-kill fix",
+      "revision": null
+    },
+    {
+      "id": "aeba928d-e335-487a-bd62-80eb1b805e85",
+      "at": "2026-12-08T15:16:24.770Z",
+      "action": "approve",
+      "task": "M74-vm-snapshots-mcp",
+      "human": "siva-rgb (owner)",
+      "reason": "Owner approved the M74 change set after all four gates passed at source hash d086c45f: unit 162, regression 4634, docker 250, vm 38; includes FR-238 (P6-D68, a start from a snapshot gets SNAPSHOT_SECONDS on top of the setup bound)",
       "revision": null
     }
   ],
