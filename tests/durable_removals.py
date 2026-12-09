@@ -82,12 +82,12 @@ REMOVALS: dict[str, tuple[int, list[tuple[str, str, str, str]]]] = {
         # The interruptions in one transaction, the paused turn in another, three seconds later.
         ("agentsdk.postgres", "PostgresInterruptionStore.append_pause",
          "                stored = [self._interruption_inserted(conn, item, decision) for item, decision in pairs]\n"
-         "                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared)\n",
+         "                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared, stages=stages)\n",
          "                stored = [self._interruption_inserted(conn, item, decision) for item, decision in pairs]\n"
          "            __import__('time').sleep(3)\n"
          "            with conn.transaction():\n"
-         "                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared)\n"),
-    ]),
+         "                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared, stages=stages)\n"),
+    ]),  # re-keyed at M63 (NFR-65): the write gained FR-211's stages
     "the holder check on claim writes": (CLAIMS, [
         ("agentsdk.postgres", "_check_claim_lease", "    if lease is None:\n        return\n", "    return\n"),
     ]),
@@ -97,7 +97,8 @@ REMOVALS: dict[str, tuple[int, list[tuple[str, str, str, str]]]] = {
     ]),
     "the paused turn's record": (PAUSES, [
         ("agentsdk.postgres", "PostgresInterruptionStore.append_pause",
-         "                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared)\n", ""),
+         "                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared, stages=stages)\n",
+         ""),  # re-keyed at M63 (NFR-65)
     ]),
     "the outcome-unknown rule": (ONCE, [
         ("agentsdk.loop", "AgentLoop._continue_paused",

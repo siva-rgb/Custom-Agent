@@ -1246,9 +1246,12 @@ def _check_collected(shape: str, mode: str, provider, started, forget, **driven)
 
 
 # What a loop closed under a dropped Runner reports, collected (pre-review S2): anything else fails.
+# M63 (owner 2026-12-09): a Windows subprocess transport finalised after its loop closed may also
+# report its pipe handles -- unclosed, or read after they were closed -- the same teardown in other words.
 EXPECTED_REPORTS = re.compile(
     r"(RuntimeError: (Event loop is closed|There is no current event loop.*|no running event loop|coroutine ignored GeneratorExit)"
-    r"|RuntimeWarning: coroutine '.*' was never awaited|ResourceWarning: (unclosed transport .*|subprocess \d+ is still running))$")
+    r"|RuntimeWarning: coroutine '.*' was never awaited|ResourceWarning: (unclosed transport .*|subprocess \d+ is still running"
+    r"|unclosed <PipeHandle handle=\d+>)|ValueError: I/O operation on closed pipe)$")
 
 
 @contextlib.contextmanager

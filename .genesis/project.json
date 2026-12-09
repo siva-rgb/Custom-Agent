@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-12-08T15:18:55.113Z"
+    "updated_at": "2026-12-09T09:27:18.539Z"
   },
   "policy": {
     "ponytail": "full",
@@ -24,10 +24,10 @@
   },
   "lifecycle": {
     "phase": "build",
-    "status": "ready",
-    "active_task": null,
+    "status": "active",
+    "active_task": "M64-replay-model",
     "blocker": null,
-    "next_action": "Add the next approved implementation task."
+    "next_action": "Run the task pre-flight."
   },
   "commands": {},
   "workflow": {
@@ -480,13 +480,13 @@
       ]
     },
     "plan_check": {
-      "at": "2026-12-08T15:16:37.763Z",
+      "at": "2026-12-08T15:42:29.588Z",
       "source_hash": "f696cc48f6e89946f9ed3af00818d3b9c79d108ee20fa336533e0e341e276987"
     },
     "plan_approval": {
       "human": "siva-rgb (owner)",
-      "reason": "Plan re-approved with the spec: FR-238 added to completed task M74-vm-snapshots-mcp's requirements by the owner's choice (a)",
-      "at": "2026-12-08T15:16:37.950Z",
+      "reason": "Owner 2026-12-08: go ahead with the M63 replay; M68-M74 done so P6-D41's wait is over; plan unchanged, approving activates M63",
+      "at": "2026-12-08T15:42:29.760Z",
       "source_hash": "f696cc48f6e89946f9ed3af00818d3b9c79d108ee20fa336533e0e341e276987"
     }
   },
@@ -9511,7 +9511,7 @@
     {
       "id": "M63-answer-recording",
       "outcome": "Every model call on Postgres records its request hash and the model's original answer with its ModelCalled, every call result its stage and call hash, every interruption its position, and the recording is shown sufficient for a re-run",
-      "state": "blocked",
+      "state": "done",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9529,43 +9529,63 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_answer_recording.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M63-answer-recording-unit.json",
+            "source_hash": "94286600a92270825e484eec4a9f0c60926cc73ececec7100be9dc35ddf2d085",
+            "hash": "82be0891d26c29e8105403fd07495ba3e689479bda5e400c3964b0483f23cef5",
+            "observed_at": "2026-12-09T02:23:30.919Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M63-answer-recording-regression.json",
+            "source_hash": "94286600a92270825e484eec4a9f0c60926cc73ececec7100be9dc35ddf2d085",
+            "hash": "3f4111452bbe974f98836d82addddd645f180d3e511ac63201b8dba747157c13",
+            "observed_at": "2026-12-09T05:24:19.393Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M63-answer-recording-docker.json",
+            "source_hash": "94286600a92270825e484eec4a9f0c60926cc73ececec7100be9dc35ddf2d085",
+            "hash": "cbb6e0475e4906a90f92a69f456f0de47847a2f4a1997070c9bc7a282d5136c6",
+            "observed_at": "2026-12-09T08:10:52.409Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "Owner approved 2026-12-09 after review round 1 (rejected) and its repairs: F1-F6 and N1-N4 fixed in M63, N5 declared for M65; Docker allow-list widened by owner decision; unit, regression and docker gates pass on the current hash.",
+            "source_hash": "94286600a92270825e484eec4a9f0c60926cc73ececec7100be9dc35ddf2d085",
+            "observed_at": "2026-12-09T09:27:17.906Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
-      "blocker": "Waits for M68-M70 (P6-D41, owner 2026-12-02)",
+      "blocker": null,
       "notes": [],
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:08.195Z",
-      "updated_at": "2026-12-02T09:45:40.398Z"
+      "updated_at": "2026-12-09T09:27:18.539Z"
     },
     {
       "id": "M64-replay-model",
       "outcome": "A recorded run whose calls all ran is re-run in memory with recorded answers served and compared, budgets charged from the record, its end compared, nothing written and nothing live called (example 52)",
-      "state": "blocked",
+      "state": "active",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9609,17 +9629,17 @@
         }
       ],
       "next_action": "Run the task pre-flight.",
-      "blocker": "Waits for M68-M70 (P6-D41, owner 2026-12-02)",
+      "blocker": null,
       "notes": [],
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:08.451Z",
-      "updated_at": "2026-12-02T09:45:40.850Z"
+      "updated_at": "2026-12-08T15:42:28.889Z"
     },
     {
       "id": "M65-replay-tools",
       "outcome": "A re-run's tool side: steps 1 to 5 run live and decide only the stage, call hashes and needs-approval compared, recorded decisions served without waiting, stored results always entering history",
-      "state": "blocked",
+      "state": "queued",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9662,17 +9682,17 @@
         }
       ],
       "next_action": "Run the task pre-flight.",
-      "blocker": "Waits for M68-M70 (P6-D41, owner 2026-12-02)",
+      "blocker": null,
       "notes": [],
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:08.723Z",
-      "updated_at": "2026-12-02T09:45:41.338Z"
+      "updated_at": "2026-12-08T15:42:29.070Z"
     },
     {
       "id": "M66-replay-recovered",
       "outcome": "Compacted, recovered, abandoned and delegating runs re-run as one continuous run: resets at each stored RunResumed, superseded answers skipped, the lost notice placed, children's spend charged",
-      "state": "blocked",
+      "state": "queued",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9714,17 +9734,17 @@
         }
       ],
       "next_action": "Run the task pre-flight.",
-      "blocker": "Waits for M68-M70 (P6-D41, owner 2026-12-02)",
+      "blocker": null,
       "notes": [],
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:08.993Z",
-      "updated_at": "2026-12-02T09:45:41.896Z"
+      "updated_at": "2026-12-08T15:42:29.231Z"
     },
     {
       "id": "M67-replay-contention",
       "outcome": "Runs of two tenancies killed, recovered and abandoned across processes are each rebuilt with no discrepancy and re-run with no divergence, each change diverging where it first reaches, nothing written, nothing live called, nothing crossed, Phase 6 increment 3 exit signal (example 53)",
-      "state": "blocked",
+      "state": "queued",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9769,12 +9789,12 @@
         }
       ],
       "next_action": "Run the task pre-flight.",
-      "blocker": "Waits for M68-M70 (P6-D41, owner 2026-12-02)",
+      "blocker": null,
       "notes": [],
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:09.250Z",
-      "updated_at": "2026-12-02T09:45:42.500Z"
+      "updated_at": "2026-12-08T15:42:29.401Z"
     },
     {
       "id": "M68-structured-output",
@@ -12791,6 +12811,24 @@
       "task": "M74-vm-snapshots-mcp",
       "human": "siva-rgb (owner)",
       "reason": "Owner approved the M74 change set after all four gates passed at source hash d086c45f: unit 162, regression 4634, docker 250, vm 38; includes FR-238 (P6-D68, a start from a snapshot gets SNAPSHOT_SECONDS on top of the setup bound)",
+      "revision": null
+    },
+    {
+      "id": "01cb3655-3489-432b-91d7-02d2bdc64d51",
+      "at": "2026-12-08T15:42:00.197Z",
+      "action": "resume",
+      "task": "M63-answer-recording",
+      "human": "siva-rgb (owner)",
+      "reason": "Owner: go ahead with the M63 replay; M68-M74 are done, so P6-D41's wait is over",
+      "revision": null
+    },
+    {
+      "id": "87937f0b-2709-48f6-af9a-32e323392642",
+      "at": "2026-12-09T09:27:17.906Z",
+      "action": "approve",
+      "task": "M63-answer-recording",
+      "human": "siva-rgb (owner)",
+      "reason": "Owner approved 2026-12-09 after review round 1 (rejected) and its repairs: F1-F6 and N1-N4 fixed in M63, N5 declared for M65; Docker allow-list widened by owner decision; unit, regression and docker gates pass on the current hash.",
       "revision": null
     }
   ],

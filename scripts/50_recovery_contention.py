@@ -386,13 +386,13 @@ def _kill_at(kind: str) -> None:
             return True
         return False
 
-    def recording(conn, run_id, sequence_no, finished, prepared, paused=True, merge=True):
+    def recording(conn, run_id, sequence_no, finished, prepared, paused=True, merge=True, stages=None):
         if not merge:  # its turn 1 record, written with its assistant message: killed before it commits
             calls = conn.execute("SELECT jsonb_array_length(tool_calls) FROM messages WHERE run_id = %s AND"
                                  " sequence_no = %s", (run_id, sequence_no)).fetchone()
             if calls and calls[0] == len(BASE[1]):
                 os._exit(KILLED)
-        return real_record(conn, run_id, sequence_no, finished, prepared, paused, merge)
+        return real_record(conn, run_id, sequence_no, finished, prepared, paused, merge, stages=stages)
 
     real_record = postgres._insert_paused_turn
 
@@ -411,7 +411,7 @@ def _kill_at(kind: str) -> None:
         "recorded": recorded,
         # Between turns: its second TOOL message, turn 1's, stored.
         "between": lambda: wrap(postgres.PostgresSessionStore, "append",
-                                after=lambda run_id, message: message.role is Role.TOOL
+                                after=lambda run_id, message, **k: message.role is Role.TOOL
                                 and (tools_written.append(1) or len(tools_written) == 2)),
         # After its final answer, before anything else is written.
         "answered": lambda: wrap(postgres.PostgresSessionStore, "append_turn",

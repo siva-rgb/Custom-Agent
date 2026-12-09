@@ -71,6 +71,8 @@ _TRACKED = (
     ("claim_leases", "lock_key"),
     # M57 (FR-196, NFR-55): paused turns, one per paused run, removed with its TOOL message.
     ("paused_turns", "run_id"),
+    # M63 (FR-211, NFR-65): each model call's recorded answer, deleted with its run.
+    ("model_answers", "run_id"),
 )
 _RUN_TABLES = tuple(table for table, _ in _TRACKED)
 

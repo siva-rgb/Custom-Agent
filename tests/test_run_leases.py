@@ -405,10 +405,10 @@ async def test_a_taken_over_run_attempts_no_cancellation_write(monkeypatch):
         attempts.append(("decision", made.source))
         return real_decision(self, made, **kw)
 
-    def append(self, run_id, message):
+    def append(self, run_id, message, **kwargs):
         if message.role is Role.TOOL:
             attempts.append(("tool message", run_id))
-        return real_append(self, run_id, message)
+        return real_append(self, run_id, message, **kwargs)
 
     monkeypatch.setattr(Store, "append_decision", decision)
     monkeypatch.setattr(PostgresSessionStore, "append", append)

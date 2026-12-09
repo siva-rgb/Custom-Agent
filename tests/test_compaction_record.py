@@ -311,10 +311,10 @@ async def test_ac69_an_event_that_cannot_be_written_rolls_the_summary_back_on_po
 async def test_ac69_a_summary_that_cannot_be_written_leaves_no_event_on_postgres(monkeypatch):
     real = postgres._insert_message
 
-    def refuses(conn, scope, run_id, message):
+    def refuses(conn, scope, run_id, message, stages=None):  # M63 (NFR-65): admits FR-211's stages
         if message.role is Role.USER and (message.content or "").startswith(SUMMARY):
             raise RuntimeError("the session store failed")
-        return real(conn, scope, run_id, message)
+        return real(conn, scope, run_id, message, stages)
 
     monkeypatch.setattr(postgres, "_insert_message", refuses)
     backend = Persistence.postgres(DSN, create_schema=False)

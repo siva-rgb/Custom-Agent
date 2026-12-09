@@ -655,6 +655,20 @@ print(trace["run"]["status"], "|", len(trace["messages"]), "messages |", len(tra
 print("configuration manifest recorded:", trace["manifest"] is not None)
 ```
 
+Since M63 a Postgres run also records what a re-run needs. Each model call gets
+a `model_answers` row, written with its `ModelCalled` event, that holds:
+
+- the provider's answer as it came back, before any `after_model` hook;
+- its usage and cost;
+- a SHA-256 hash of the request the client received.
+
+Each stored tool result records how far its call got (its `stage`: `ran`,
+`ready`, `approval`, `permission` and so on) and a hash of the call after its
+`before_tool` hook. Each approval interruption names the message and position of
+its call. `Runner.reconstruct` joins all of this to the run's turns. A run
+written before M63 has none of it and still rebuilds as before. In memory,
+nothing is recorded.
+
 ## Timings and telemetry
 
 Every `ModelCalled` and `ToolCalled` event records when the call started, its

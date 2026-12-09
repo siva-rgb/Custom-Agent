@@ -1555,11 +1555,11 @@ async def test_aclose_while_the_turns_tool_message_is_written_does_not_detach(mo
 
     real, writing = PostgresSessionStore.append, threading.Event()
 
-    def slow(self, run_id, message):
+    def slow(self, run_id, message, **kwargs):  # M63 (NFR-65): admits FR-211's stages
         if message.role is Role.TOOL and not writing.is_set():
             writing.set()
             time.sleep(1.0)
-        return real(self, run_id, message)
+        return real(self, run_id, message, **kwargs)
 
     monkeypatch.setattr(PostgresSessionStore, "append", slow)
     runner = runner_for("postgres", [plain("ask", ApprovalPolicy.REQUIRE_APPROVAL)], Script([("ask", {}, "c0")]))
@@ -2306,11 +2306,11 @@ async def test_aclose_while_a_cancelled_turns_tool_message_is_written_does_not_s
 
     real, writing = PostgresSessionStore.append, threading.Event()
 
-    def slow(self, run_id, message):
+    def slow(self, run_id, message, **kwargs):  # M63 (NFR-65): admits FR-211's stages
         if message.role is Role.TOOL and not writing.is_set():
             writing.set()
             time.sleep(1.0)
-        return real(self, run_id, message)
+        return real(self, run_id, message, **kwargs)
 
     async def collaborator(**arguments):
         raise asyncio.CancelledError()

@@ -43,14 +43,16 @@ REMOVALS: dict[str, tuple[int, list[tuple[str, str, str, str]]]] = {
     ]),
     "the prepare record": (NOT_TWICE, [
         ("agentsdk.loop", "AgentLoop._record_prepared",
-         "            await self._control.store(self._paused_turns.prepared, ready, refused)\n", "            pass\n"),
+         "            await self._control.store(self._paused_turns.prepared, ready, refused,\n"
+         "                                      stages={index: stage_of(outcomes[index]) for index in refused})\n",
+         "            pass\n"),  # re-keyed at M63 (NFR-65): the write gained FR-211's stages
     ]),
     "the pause write's recording of a batch awaiting approval": (APPROVAL, [
         # The pause records its batch, but not that its calls await approval: no interruption named.
         ("agentsdk.postgres", "PostgresInterruptionStore.append_pause",
-         "                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared)\n",
+         "                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared, stages=stages)\n",
          "                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished,\n"
-         "                                    {i: (c, None) for i, (c, _) in prepared.items()})\n"),
+         "                                    {i: (c, None) for i, (c, _) in prepared.items()}, stages=stages)\n"),
     ]),
     "the started record": (NOT_TWICE, [
         ("agentsdk.loop", "AgentLoop._run_one", "                    await self._control.store(marks.started, index)\n",
@@ -58,7 +60,8 @@ REMOVALS: dict[str, tuple[int, list[tuple[str, str, str, str]]]] = {
     ]),
     "the finished record": (FINISHED, [
         ("agentsdk.loop", "AgentLoop._run_one",
-         "                await self._control.store(marks.finished, index, outcome.result)\n", "                pass\n"),
+         "                await self._control.store(marks.finished, index, outcome.result, stages=stage_of(outcome))\n",
+         "                pass\n"),  # re-keyed at M63 (NFR-65)
     ]),
     "the row's removal with the TOOL message": (ONCE, [
         ("agentsdk.postgres", "_insert_message",
@@ -69,11 +72,12 @@ REMOVALS: dict[str, tuple[int, list[tuple[str, str, str, str]]]] = {
         # The interruptions in one transaction, the turn record's pause in another, three seconds later.
         ("agentsdk.postgres", "PostgresInterruptionStore.append_pause",
          "                stored = [self._interruption_inserted(conn, item, decision) for item, decision in pairs]\n"
-         "                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared)\n",
+         "                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared, stages=stages)\n",
          "                stored = [self._interruption_inserted(conn, item, decision) for item, decision in pairs]\n"
          "            __import__('time').sleep(3)\n"
          "            with conn.transaction():\n"
-         "                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared)\n"),
+         "                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared, stages=stages)\n"),
+        # re-keyed at M63 (NFR-65)
     ]),
     "the key's stability, recomputed from the stored position": (NOT_TWICE, [
         # A key from its process: a process recovering the run computes another.

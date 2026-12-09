@@ -100,6 +100,10 @@ class _CallState:
     queued_ms: float = 0.0
     started_at: str | None = None
     started_ns: int | None = None
+    # FR-211 (M63): the step entered last, which a failure takes as its stage, and the call after its
+    # before_tool hook, once step 5 produced one.
+    stage: str = "resolve"
+    call: ToolCall | None = None
 
 
 @dataclass
@@ -224,6 +228,7 @@ class ToolExecutor:
         # FR-57: the executor receives the call for step 6 here; it waits from now until
         # its slots are granted.
         prepared.state.received_ns = now_ns()
+        prepared.state.stage = "ready"  # FR-211: passed steps 1 to 5; a slot failure is `ready`
         try:
             async with slot(prepared.tool.name) if slot is not None else contextlib.nullcontext():
                 prepared.state.queued_ms = elapsed_ms(prepared.state.received_ns)
@@ -287,6 +292,7 @@ class ToolExecutor:
                 return await self._failed(tool_call, ToolBlocked(reason), state)
 
         # --- 2. validate arguments ------------------------------------------
+        state.stage = "validate"
         # Must precede the permission check: an unparseable call is rejected on
         # its shape, before any policy question is even asked.
         #
@@ -335,6 +341,7 @@ class ToolExecutor:
             )
 
         # --- 3. permission check --------------------------------------------
+        state.stage = "permission"
         result = self._permissions.check(tool_call, principal_context)
         if not result.allowed:
             return await self._failed(
@@ -346,6 +353,7 @@ class ToolExecutor:
         # the request must describe the call as it would run, a hook's MODIFY included.
 
         # --- 5. before_tool hook ----------------------------------------------
+        state.stage = "hook"
         outcome = self._hook.before_tool(tool_call)
         if outcome.action is HookAction.REJECT:
             return await self._failed(
@@ -354,6 +362,7 @@ class ToolExecutor:
         if outcome.action is HookAction.MODIFY and outcome.replacement is not None:
             tool_call = outcome.replacement
 
+        state.call, state.stage = _kept(tool_call), "approval"
         prepared = PreparedCall(issued=issued, tool_call=tool_call, tool=tool, state=state)
         try:
             interruption = await self._approval(prepared, outcome.action is HookAction.REQUIRE_APPROVAL)
@@ -361,8 +370,10 @@ class ToolExecutor:
             return await self._failed(
                 issued, ToolApprovalCheckFailed(describe_exception(exc)), state, tool_reached=False
             )
+        state.call = _kept(prepared.tool_call)  # the approved copy, for one that requires approval
         if interruption is not None:
             return ApprovalRequired(interruption=interruption, prepared=prepared)
+        state.stage = "ready"
         return prepared
 
     async def _approval(self, prepared: PreparedCall, hooked: bool) -> RunInterruption | None:
@@ -432,11 +443,11 @@ class ToolExecutor:
         checked against the catalog -- so no before_tool hook runs twice. An approved MCP call whose
         tool's hash is no longer the one approved is blocked (NFR-36). FR-203 (M59): a `started` call
         that cannot be resolved again may have run, so it is OutcomeUnknown -- one result, one ToolCalled."""
-        state = _CallState()
+        state = _CallState(call=_kept(call))  # FR-211: its post-hook call as recorded
         try:
             tool = self._registry.get(call.name)
         except ToolNotFound as exc:
-            return await (self.outcome_unknown_call(call) if started else self._failed(call, exc, state))
+            return await (self.outcome_unknown_call(call, recorded=True) if started else self._failed(call, exc, state))
         state.tool = tool
         blocked = getattr(self._registry, "blocked", None)
         reason = None
@@ -450,7 +461,10 @@ class ToolExecutor:
                 and (tool.spec.configuration or {}).get("tool_hash") != approved_hash:
             reason = f"{call.name} changed since this call was approved"
         if reason is not None:
-            return await (self.outcome_unknown_call(call) if started else self._failed(call, ToolBlocked(reason), state))
+            return await (self.outcome_unknown_call(call, recorded=True) if started
+                          else self._failed(call, ToolBlocked(reason), state))
+        # FR-211: one awaiting its decision is at step 4; any other passed steps 1 to 5.
+        state.stage = "approval" if interruption_id is not None else "ready"
         approved = None if interruption_id is None else ApprovedCall(interruption_id=interruption_id,
                                                                      request=copy.deepcopy(request or {}))
         return PreparedCall(issued=call, tool_call=call, tool=tool, state=state, approved=approved)
@@ -461,12 +475,13 @@ class ToolExecutor:
             "this call was started before the run's process stopped; it may or may not have happened"),
             prepared.state, tool_reached=False)
 
-    async def outcome_unknown_call(self, call: ToolCall) -> Failed:
+    async def outcome_unknown_call(self, call: ToolCall, recorded: bool = False) -> Failed:
         """FR-203 (M59): a started MCP call whose tool is not connected when its run resumes: it may have
-        run, and nothing here can run it again."""
+        run, and nothing here can run it again. FR-211: `recorded` when `call` is its post-hook call as its
+        turn record holds it, so its hash is taken; else it has none."""
         return await self._failed(call, OutcomeUnknown(
             "this call was started before the run's process stopped; it may or may not have happened"),
-            _CallState(), tool_reached=False)
+            _CallState(call=call if recorded else None), tool_reached=False)
 
     async def workspace_lost(self, prepared: PreparedCall) -> Failed:
         """FR-199 (M57): a prepared call of a workspace tool whose run's workspace was lost."""
@@ -498,7 +513,7 @@ class ToolExecutor:
                 **_timings(prepared.state),
             }
         )
-        return Failed(error=ToolApprovalRejected(text), result=result)
+        return Failed(error=ToolApprovalRejected(text), result=result, stage="approval", call=prepared.state.call)
 
     async def _run(self, prepared: PreparedCall) -> ToolExecutionOutcome:
         tool_call, tool, state = prepared.tool_call, prepared.tool, prepared.state
@@ -506,6 +521,7 @@ class ToolExecutor:
         # --- 6. execute --------------------------------------------------------
         state.ran = True
         state.started_at, state.started_ns = wall_clock(), now_ns()
+        state.stage = "ran"  # FR-211: the tool's own code is invoked
         try:
             value = await self._invoke(tool, tool_call.arguments, prepared.approved, tool_call.id)
         except asyncio.TimeoutError:
@@ -514,11 +530,16 @@ class ToolExecutor:
             )
         except ToolBlocked as exc:
             # FR-127 (M34): refused as the call left for its server -- the same refusal as step 1's,
-            # for a call whose tool changed while it waited (an approval, a slot).
+            # for a call whose tool changed while it waited (an approval, a slot). FR-211: not begun.
+            state.stage = "ready"
             return await self._failed(tool_call, exc, state)
         except WorkspaceRefused as exc:
             # FR-144: a workspace past a bound refuses by name, which the model reads.
             return await self._failed(tool_call, exc, state)
+        except _Unbindable as exc:
+            # M63 r1 N1: arguments the tool's own signature cannot take -- its code was never entered.
+            state.stage = "ready"
+            return await self._failed(tool_call, ToolExecutionError(str(exc)), state)
         except Exception as exc:  # noqa: BLE001 - any tool failure is a tool error
             return await self._failed(tool_call, ToolExecutionError(str(exc)), state)
 
@@ -631,7 +652,7 @@ class ToolExecutor:
                 **_timings(state),
             }
         )
-        return Completed(result=tool_result)
+        return Completed(result=tool_result, stage="ran", call=state.call)
 
     async def _safe_emit(self, payload: dict[str, Any]) -> None:
         """Telemetry must never be able to fail the thing it observes.
@@ -673,7 +694,9 @@ class ToolExecutor:
             # iscoroutinefunction() is False for a wrapper or a class with an
             # async __call__, which would silently return an un-awaited
             # coroutine as if it were the tool's result.
-            value = tool.fn(**_with_approved(tool.fn, _with_scope(tool.fn, arguments, scope), approved))
+            kwargs = _with_approved(tool.fn, _with_scope(tool.fn, arguments, scope), approved)
+            _bindable(tool.fn, kwargs)
+            value = tool.fn(**kwargs)
             if inspect.isawaitable(value):
                 value = await value
             return value
@@ -736,7 +759,40 @@ class ToolExecutor:
                 **_timings(state),
             }
         )
-        return Failed(error=error, result=result)
+        # FR-211: the stage of the step entered last, or the error's own.
+        stage = _STAGE_OF_ERROR.get(type(error), state.stage)
+        return Failed(error=error, result=result, stage=stage, call=state.call)
+
+
+# FR-211 (M63): failures whose stage is their own, whichever step was entered last.
+class _Unbindable(TypeError):
+    """Arguments a tool's signature refuses, found before its code is entered (FR-211 `ready`)."""
+
+
+def _bindable(fn: Any, kwargs: dict[str, Any]) -> None:
+    """Raise _Unbindable when `fn`'s own signature cannot take `kwargs`. A wrapper's own signature is
+    read, not the wrapped one's, so a call Python would accept is never refused; a signature that
+    cannot be read is not checked, and the call goes ahead as before."""
+    try:
+        signature = inspect.signature(fn, follow_wrapped=False)
+    except (TypeError, ValueError):
+        return
+    try:
+        signature.bind(**kwargs)
+    except TypeError as exc:
+        raise _Unbindable(str(exc)) from None
+
+
+def _kept(call: ToolCall) -> ToolCall | None:
+    """FR-211 (M63 r1 F1): the post-hook call as it was before the tool ran, copied so a tool that
+    changes its arguments in place cannot change the hash recorded for it. None if it cannot be copied."""
+    try:
+        return copy.deepcopy(call)
+    except Exception:  # noqa: BLE001 - no hash rather than a failed call
+        return None
+
+
+_STAGE_OF_ERROR = {ToolCancelled: "cancelled", OutcomeUnknown: "unknown", WorkspaceLost: "lost"}
 
 
 def _timings(state: _CallState) -> dict[str, Any]:

@@ -240,21 +240,76 @@ def _provenance_from_json(raw: dict[str, Any]) -> ContentProvenance:
     )
 
 
-def _message_to_columns(message: Message) -> tuple[Any, Any]:
-    tool_calls = (
-        [{"id": c.id, "name": c.name, "arguments": c.arguments, "arguments_error": c.arguments_error}
-         for c in message.tool_calls]
-        if message.tool_calls
-        else None
-    )
-    tool_results = [_result_to_json(r) for r in message.tool_results] if message.tool_results else None
+def _calls_json(message: Message) -> list[dict[str, Any]] | None:
+    return ([{"id": c.id, "name": c.name, "arguments": c.arguments, "arguments_error": c.arguments_error}
+             for c in message.tool_calls] if message.tool_calls else None)
+
+
+def _message_to_columns(message: Message, stages: Sequence[Any] | None = None,
+                        conn: Any = None) -> tuple[Any, Any]:
+    """`stages` (FR-211, M63): each result's CallStage, in order, hashed with `conn`'s normalisation."""
+    tool_calls = _calls_json(message)
+    marks = _stages_json(conn, stages) if stages is not None else None
+    tool_results = ([_result_to_json(r, None if marks is None else marks[i]) for i, r in enumerate(message.tool_results)]
+                    if message.tool_results else None)
     return (Jsonb(tool_calls) if tool_calls else None, Jsonb(tool_results) if tool_results else None)
 
 
-def _result_to_json(result: ToolResult) -> dict[str, Any]:
-    """One tool result as a TOOL message's row holds it (and FR-196's paused turn)."""
+def _result_to_json(result: ToolResult, mark: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One tool result as a TOOL message's row holds it (and FR-196's paused turn); with `mark`, its
+    FR-211 `stage` and `call_hash` (M63)."""
     return {"tool_call_id": result.tool_call_id, "content": result.content, "is_error": result.is_error,
-            "provenance": _provenance_to_json(result.provenance)}
+            "provenance": _provenance_to_json(result.provenance), **(mark or {})}
+
+
+def _normaliser(conn: Any) -> Callable[[list[Any]], list[Any]]:
+    """FR-211 (M63): argument documents as the store returns them -- round-tripped through jsonb, so
+    JSONB's normalisation of numbers is the hash's too. Inside the caller's transaction."""
+    def normalise(documents: list[Any]) -> list[Any]:
+        if not documents:
+            return []
+        [back] = conn.execute("SELECT %s::jsonb", (Jsonb(documents),)).fetchone()
+        return list(back)
+    return normalise
+
+
+def _stages_json(conn: Any, stages: Sequence[Any]) -> list[dict[str, Any]]:
+    """FR-211: each CallStage as a stored result carries it, its call hashed as the store returns it."""
+    normalise = _normaliser(conn)
+    return [{"stage": mark.stage, "call_hash": mark.hashed(normalise)} for mark in stages]
+
+
+def _stage_from_json(raw: dict[str, Any]) -> Any:
+    """FR-211: a stored result's CallStage, read back with its hash, or None for one written before M63."""
+    from .recording import CallStage
+
+    return CallStage(raw["stage"], None, raw.get("call_hash")) if "stage" in raw else None
+
+
+def _insert_answer(conn: Any, run_id: str, answer: Any, event_seq: int | None, message_seq: int | None) -> None:
+    """FR-211 (M63): one model call's model_answers row, inside the caller's transaction, after its
+    ModelCalled (whose events lock it holds, so `ordinal` is MAX + 1 for the run). Its tenancy is the
+    run row's. The request's hash, taken here on the store's worker thread, covers its calls'
+    arguments as the store returns them."""
+    from .recording import request_hash
+
+    _serialise_writers(conn, run_id, _LOCK_EVENTS)
+    message = answer.message
+    tool_calls, tool_results = _message_to_columns(message)
+    cursor = conn.execute(
+        "INSERT INTO model_answers (run_id, tenant_id, project_id, ordinal, event_seq, message_seq, turn,"
+        " purpose, request_hash, stop_reason, usage, cost_usd, message, structured_output)"
+        " SELECT r.run_id, r.tenant_id, r.project_id,"
+        " COALESCE((SELECT MAX(ordinal) FROM model_answers WHERE run_id = r.run_id), 0) + 1,"
+        " %s, %s, %s, %s, %s, %s, %s, %s, %s, %s FROM runs r WHERE r.run_id = %s",
+        (event_seq, message_seq, answer.turn, answer.purpose, request_hash(answer.request, _normaliser(conn)),
+         answer.stop_reason, Jsonb(answer.usage), None if answer.cost_usd is None else Decimal(answer.cost_usd),
+         Jsonb({"role": message.role.value, "content": message.content,
+                "tool_calls": None if tool_calls is None else tool_calls.obj,
+                "tool_results": None if tool_results is None else tool_results.obj}),
+         None if answer.structured_output is None else Jsonb(answer.structured_output), run_id))
+    if cursor.rowcount != 1:
+        raise ValueError(f"no run {run_id!r}: its model answer cannot be recorded")
 
 
 def _message_from_row(row: tuple) -> Message:
@@ -377,11 +432,12 @@ def column_rejection_reason(value: Any, sql_type: str) -> str | None:
     return None
 
 
-def _insert_message(conn: Any, scope: RunScope, run_id: str, message: Message) -> int:
+def _insert_message(conn: Any, scope: RunScope, run_id: str, message: Message,
+                    stages: Sequence[Any] | None = None) -> int:
     """One message row, on the caller's connection and inside its transaction, with
     the messages lock already taken (FR-9; M20a lets one transaction hold it with an
-    event)."""
-    tool_calls, tool_results = _message_to_columns(message)
+    event). `stages`: a TOOL message's results' FR-211 stages (M63)."""
+    tool_calls, tool_results = _message_to_columns(message, stages, conn)
     _owned(conn, run_id, scope.owner)  # FR-191: an owned write
     # sequence_no is computed INSIDE the insert's transaction, so
     # two concurrent appends cannot both read the same max and
@@ -443,8 +499,16 @@ def _prepared_json(prepared: dict[int, Any]) -> Any:
                   for i, (c, interruption_id) in prepared.items()})
 
 
+def _finished_json(conn: Any, finished: dict[int, Any], stages: dict[int, Any] | None) -> Any:
+    """By position, each finished result as paused_turns.finished holds it, with its FR-211 stage."""
+    stages = {i: mark for i, mark in (stages or {}).items() if mark is not None}
+    marks = dict(zip(stages, _stages_json(conn, list(stages.values())))) if stages else {}
+    return Jsonb({str(i): _result_to_json(r, marks.get(i)) for i, r in finished.items()})
+
+
 def _insert_paused_turn(conn: Any, run_id: str, sequence_no: int, finished: dict[int, Any],
-                        prepared: dict[int, Any], paused: bool = True, merge: bool = True) -> None:
+                        prepared: dict[int, Any], paused: bool = True, merge: bool = True,
+                        stages: dict[int, Any] | None = None) -> None:
     """FR-196 (M57), FR-202 (M59): a run's turn record, inside the caller's transaction, its tenancy the
     run row's. By position: `finished` a ToolResult, `prepared` (post-hook ToolCall, interruption id or
     None). A pause (`merge`) on a turn already recorded merges into its row and marks it paused; a
@@ -458,8 +522,7 @@ def _insert_paused_turn(conn: Any, run_id: str, sequence_no: int, finished: dict
     cursor = conn.execute(
         "INSERT INTO paused_turns (run_id, tenant_id, project_id, sequence_no, finished, prepared, paused)"
         " SELECT run_id, tenant_id, project_id, %s, %s, %s, %s FROM runs WHERE run_id = %s" + conflict,
-        (sequence_no, Jsonb({str(i): _result_to_json(r) for i, r in finished.items()}),
-         _prepared_json(prepared), paused, run_id))
+        (sequence_no, _finished_json(conn, finished, stages), _prepared_json(prepared), paused, run_id))
     if cursor.rowcount != 1:
         raise ValueError(f"no run {run_id!r}: its paused turn cannot be recorded")
 
@@ -484,13 +547,14 @@ class PostgresSessionStore:
             )
         return scope
 
-    def append(self, run_id: str, message: Message) -> int:
-        """Returns the message's sequence_no (FR-196)."""
+    def append(self, run_id: str, message: Message, *, stages: Sequence[Any] | None = None) -> int:
+        """Returns the message's sequence_no (FR-196). `stages` (FR-211, M63): a TOOL message's
+        results' stages, each stored with its result."""
         scope = self._bound(run_id)
         with _checkout(self._dsn) as conn:
             with conn.transaction():
                 _serialise_writers(conn, run_id, _LOCK_MESSAGES)
-                return _insert_message(conn, scope, run_id, message)
+                return _insert_message(conn, scope, run_id, message, stages)
 
     def append_with_event(
         self, run_id: str, message: Message, sink: Any, event_type: EventType, payload: dict[str, Any]
@@ -523,16 +587,15 @@ class PostgresSessionStore:
         return event
 
     def append_turn(self, run_id: str, message: Message, record: bool, sink: Any, event_type: EventType,
-                    payload: dict[str, Any]) -> int:
+                    payload: dict[str, Any], *, answer: Any = None) -> int:
         """FR-202 (M59): an assistant message, with `record` its turn's paused_turns row, and its
         ModelCalled, in one transaction. A sink that names no scope, or cannot write inside it, gets
         the event in a separate write after the message and row, as append_with_event does, declared.
-        Returns the message's sequence_no."""
+        FR-211 (M63): with `answer`, the call's model_answers row, in the event's transaction -- or,
+        under a sink that cannot join, in a write after it, with no event_seq. Returns the message's
+        sequence_no."""
         scope = self._bound(run_id)
-        named = getattr(sink, "scope", None)
-        if named is not None and tuple(named) != (scope.tenant_id, scope.project_id, run_id):
-            raise ValueError("the event sink does not write to this run; message and event must be one run's")
-        joined = named is not None and hasattr(sink, "write") and hasattr(sink, "stored")
+        joined = self._joins(sink, scope, run_id)
         event = None
         with _checkout(self._dsn) as conn:
             with conn.transaction():
@@ -542,22 +605,60 @@ class PostgresSessionStore:
                     _insert_paused_turn(conn, run_id, sequence_no, {}, {}, paused=False, merge=False)
                 if joined:
                     event = sink.write(conn, event_type, payload)
+                    if answer is not None:
+                        _insert_answer(conn, run_id, answer, event.sequence_no, sequence_no)
         if joined:
             sink.stored(event)
         else:
             sink.emit(event_type, payload)
+            if answer is not None:
+                self._answer_alone(run_id, answer, sequence_no)
         return sequence_no
 
-    def append_lost(self, run_id: str, messages: Sequence[Message], workspace_id: str) -> None:
+    def append_answer(self, run_id: str, sink: Any, event: dict[str, Any], answer: Any) -> None:
+        """FR-211 (M63): a ModelCalled written alone -- an after_model HALT or raise, a compaction's
+        call -- with its model_answers row, in one transaction, as one store call. `event` is the
+        ModelCalled payload. A sink that cannot join gets the event first, then the row with no
+        event_seq, as append_turn does."""
+        scope = self._bound(run_id)
+        if not self._joins(sink, scope, run_id):
+            sink.emit(EventType.MODEL_CALLED, event)
+            self._answer_alone(run_id, answer, None)
+            return
+        with _checkout(self._dsn) as conn:
+            with conn.transaction():
+                written = sink.write(conn, EventType.MODEL_CALLED, event)
+                _owned(conn, run_id, scope.owner)  # FR-191: an owned write
+                _insert_answer(conn, run_id, answer, written.sequence_no, None)
+        sink.stored(written)
+
+    def _answer_alone(self, run_id: str, answer: Any, message_seq: int | None) -> None:
+        scope = self._bound(run_id)
+        with _checkout(self._dsn) as conn:
+            with conn.transaction():
+                _owned(conn, run_id, scope.owner)
+                _insert_answer(conn, run_id, answer, None, message_seq)
+
+    @staticmethod
+    def _joins(sink: Any, scope: RunScope, run_id: str) -> bool:
+        """Whether `sink` writes inside this store's transaction; one naming another run is refused."""
+        named = getattr(sink, "scope", None)
+        if named is not None and tuple(named) != (scope.tenant_id, scope.project_id, run_id):
+            raise ValueError("the event sink does not write to this run; message and event must be one run's")
+        return named is not None and hasattr(sink, "write") and hasattr(sink, "stored")
+
+    def append_lost(self, run_id: str, messages: Sequence[Message], workspace_id: str, *,
+                    stages: Sequence[Any] | None = None) -> None:
         """FR-204 (M60): a recovered run's lost workspace, recorded once -- its `workspaces` row removed
         with reason `lost` -- with `messages` (the turn's TOOL message, if any, then the notice to the
-        model), in one transaction. A second recovery finds the workspace removed and writes neither."""
+        model), in one transaction. A second recovery finds the workspace removed and writes neither.
+        `stages` (FR-211): the TOOL message's results' stages."""
         scope = self._bound(run_id)
         with _checkout(self._dsn) as conn:
             with conn.transaction():
                 _serialise_writers(conn, run_id, _LOCK_MESSAGES)
                 for message in messages:
-                    _insert_message(conn, scope, run_id, message)
+                    _insert_message(conn, scope, run_id, message, stages if message.role is Role.TOOL else None)
                 conn.execute("UPDATE workspaces SET removed_at = now(), removed_reason = 'lost'"
                              " WHERE workspace_id = %s AND run_id = %s AND removed_at IS NULL", (workspace_id, run_id))
 
@@ -1340,11 +1441,11 @@ class PostgresRunStore:
                 # FR-205 (M60 review A1): its terminal event stored, it is finished from that, nothing written.
                 return claimed, [], stored
             conn.execute(_DECIDE_CANCEL.format(only=""), (run_id,))
-            turn = conn.execute("SELECT sequence_no, finished, started FROM paused_turns WHERE run_id = %s",
+            turn = conn.execute("SELECT sequence_no, finished, started, prepared FROM paused_turns WHERE run_id = %s",
                                 (run_id,)).fetchone()
             last = conn.execute("SELECT sequence_no, role, tool_calls FROM messages WHERE run_id = %s"
                                 " ORDER BY sequence_no DESC LIMIT 1", (run_id,)).fetchone()
-            calls, finished, started, number = [], {}, set(), None
+            calls, finished, started, number, marks, ready = [], {}, set(), None, {}, {}
             if turn is not None:
                 found = conn.execute("SELECT tool_calls FROM messages WHERE run_id = %s AND sequence_no = %s",
                                      (run_id, turn[0])).fetchone()
@@ -1353,6 +1454,10 @@ class PostgresRunStore:
                                                provenance=_provenance_from_json(r["provenance"]),
                                                is_error=r.get("is_error", False)) for i, r in turn[1].items()}
                 started = {int(i) for i in turn[2]}
+                # FR-211 (M63): a finished result keeps its stage; a prepared call's hash is its recorded call's
+                marks = {int(i): _stage_from_json(r) for i, r in turn[1].items()}
+                ready = {int(i): ToolCall(id=e["call"]["id"], name=e["call"]["name"], arguments=e["call"]["arguments"])
+                         for i, e in (turn[3] or {}).items()}
             elif last is not None and last[1] == "assistant" and last[2] and _last_step(conn.execute(
                     f"SELECT {_LAST_STEP_COLUMNS} FROM runs r{_LAST_STEP_JOINS} WHERE r.run_id = %s",
                     (run_id,)).fetchone())["no_record"]:
@@ -1364,8 +1469,15 @@ class PostgresRunStore:
                 settled = settle([ToolCall(id=c["id"], name=c["name"], arguments=c.get("arguments") or {})
                                   for c in calls], finished, started, number)
                 _serialise_writers(conn, run_id, _LOCK_MESSAGES)
-                _insert_message(conn, scope, run_id, Message(role=Role.TOOL,
-                                                             tool_results=tuple(r for r, _ in settled)))
+                from .recording import CallStage
+
+                # FR-211: a call never finished is `unknown` when started, else `cancelled`; a result
+                # finished before M63 has no stage, so the message records none.
+                stages = [marks.get(i) if i in finished else CallStage("unknown" if i in started else "cancelled",
+                                                                       ready.get(i))
+                          for i in range(len(settled))]
+                _insert_message(conn, scope, run_id, Message(role=Role.TOOL, tool_results=tuple(r for r, _ in settled)),
+                                None if any(mark is None for mark in stages) else stages)
                 for result, payload in settled:
                     if payload is not None:
                         written.append(sink.write(conn, EventType.TOOL_CALLED, payload,
@@ -1420,6 +1532,8 @@ class PostgresRunStore:
         return {
             "sequence_no": sequence_no,
             "paused": paused,  # FR-202 (M59)
+            # FR-211 (M63): each finished result's stage and hash, kept for the turn's TOOL message
+            "stages": {int(i): mark for i, r in finished.items() if (mark := _stage_from_json(r)) is not None},
             "finished": {int(i): ToolResult(tool_call_id=r["tool_call_id"], content=r["content"],
                                             provenance=_provenance_from_json(r["provenance"]),
                                             is_error=r.get("is_error", False)) for i, r in finished.items()},
@@ -1451,7 +1565,7 @@ class PostgresRunStore:
         return [(str(r[0]), str(r[1])) for r in rows]
 
     def turn_prepared(self, run_id: str, prepared: dict[int, ToolCall], finished: dict[int, ToolResult], *,
-                      owner: str | None) -> None:
+                      owner: str | None, stages: dict[int, Any] | None = None) -> None:
         """FR-202 (M59): a batch of the run's recorded turn is prepared -- each call's post-hook ToolCall,
         and the result of each refused at steps 1 to 5 -- before any of it reaches step 6. An owned write
         (FR-191); a turn with no row fails it, so the batch runs none of its calls."""
@@ -1461,7 +1575,7 @@ class PostgresRunStore:
                 cursor = conn.execute(
                     "UPDATE paused_turns SET prepared = prepared || %s, finished = finished || %s WHERE run_id = %s",
                     (_prepared_json({i: (c, None) for i, c in prepared.items()}),
-                     Jsonb({str(i): _result_to_json(r) for i, r in finished.items()}), run_id))
+                     _finished_json(conn, finished, stages), run_id))
                 if cursor.rowcount != 1:
                     raise ValueError(f"run {run_id!r} has no turn record to prepare a batch in")
 
@@ -1474,9 +1588,10 @@ class PostgresRunStore:
                 conn.execute("UPDATE paused_turns SET started = started || to_jsonb(%s::int)"
                              " WHERE run_id = %s AND NOT started @> to_jsonb(%s::int)", (position, run_id, position))
 
-    def paused_call_finished(self, run_id: str, position: int, result: ToolResult, *, owner: str | None) -> None:
+    def paused_call_finished(self, run_id: str, position: int, result: ToolResult, *, owner: str | None,
+                             stages: Any = None) -> None:
         """FR-196 (M57): a started call ended; its result moves from `started` to `finished`.
-        An owned write (FR-191)."""
+        An owned write (FR-191). `stages` (FR-211, M63): its one CallStage, stored with it."""
         with _checkout(self._dsn) as conn:
             with conn.transaction():
                 _owned(conn, run_id, owner)
@@ -1485,7 +1600,9 @@ class PostgresRunStore:
                              " FROM jsonb_array_elements(started) e WHERE e <> to_jsonb(%s::int)),"
                              " finished = jsonb_set(finished, ARRAY[%s::text], %s)"
                              " WHERE run_id = %s",
-                             (position, str(position), Jsonb(_result_to_json(result)), run_id))
+                             (position, str(position),
+                              Jsonb(_result_to_json(result, None if stages is None else _stages_json(conn, [stages])[0])),
+                              run_id))
 
     def confirm(self, scope: RunScope, lease_seconds: float) -> None:
         """FR-191's check before acting: renews the run's lease while `scope.owner` still owns
@@ -1726,6 +1843,8 @@ def run_record(dsn: str, run_id: str, tenant_id: str, project_id: str) -> dict[s
             paused = conn.execute(f"SELECT to_jsonb(t) FROM paused_turns t {scoped}", tenancy).fetchone()
             children = rows("SELECT run_id::text FROM runs WHERE parent_run_id = %s AND tenant_id = %s"
                             " AND project_id = %s ORDER BY started_at, run_id")
+            # FR-211 (M63): each model call's recorded answer, joined to its ModelCalled by event_seq.
+            answers = rows(f"SELECT to_jsonb(a) FROM model_answers a {scoped} ORDER BY ordinal")
             plans = rows(f"SELECT to_jsonb(p) FROM plan_versions p {scoped} ORDER BY version")
             nodes = rows(f"SELECT to_jsonb(n) FROM plan_node_states n {scoped} ORDER BY version, node_id")
     status, owner, lease, parent, *spent = row
@@ -1743,6 +1862,7 @@ def run_record(dsn: str, run_id: str, tenant_id: str, project_id: str) -> dict[s
         "paused_turn": None if paused is None else paused[0],
         "children": [c[0] for c in children],
         "plans": [p[0] for p in plans], "nodes": [n[0] for n in nodes],
+        "answers": [a[0] for a in answers],
     }
 
 
@@ -2593,7 +2713,7 @@ class PostgresInterruptionStore:
                 return self._interruption_inserted(conn, item, decision)
 
     def append_pause(self, items: Any, sequence_no: int, finished: dict[int, Any], prepared: dict[int, Any],
-                     *, owner: str | None = None) -> list[Any]:
+                     *, owner: str | None = None, stages: dict[int, Any] | None = None) -> list[Any]:
         """FR-196 (M57): a pause's interruptions, each with the standing decision covering it or
         None, and its run's paused_turns row, in one transaction -- all recorded or none. Returns
         the items as stored. `finished` maps a position to its ToolResult, `prepared` a position to
@@ -2605,7 +2725,7 @@ class PostgresInterruptionStore:
             with conn.transaction():
                 _owned(conn, pairs[0][0].run_id, owner)
                 stored = [self._interruption_inserted(conn, item, decision) for item, decision in pairs]
-                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared)
+                _insert_paused_turn(conn, pairs[0][0].run_id, sequence_no, finished, prepared, stages=stages)
         return stored
 
     @staticmethod
@@ -2624,12 +2744,13 @@ class PostgresInterruptionStore:
         self._run_checked(conn, item.tenant_id, item.project_id, item.run_id, item.top_run_id)
         [expires_at] = conn.execute(
             "INSERT INTO interruptions (interruption_id, tenant_id, project_id, run_id, top_run_id, node_id,"
-            " kind, tool_call_id, tool_name, agent_id, trigger, request, created_at, expires_at)"
-            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, clock_timestamp() + make_interval(secs => %s::float8))"
-            " RETURNING expires_at",
+            " kind, tool_call_id, tool_name, agent_id, trigger, request, created_at, message_seq, position,"
+            " expires_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,"
+            " clock_timestamp() + make_interval(secs => %s::float8)) RETURNING expires_at",
             (item.interruption_id, item.tenant_id, item.project_id, item.run_id, item.top_run_id,
              item.node_id, item.kind.value, item.tool_call_id, item.tool_name, item.agent_id, item.trigger,
-             Jsonb(item.request_payload), item.created_at, timeout)).fetchone()
+             Jsonb(item.request_payload), item.created_at, item.message_seq, item.position,
+             timeout)).fetchone()
         if decision is not None:
             self._decision_inserted(conn, decision)
         return dataclasses.replace(item, expires_at=expires_at)

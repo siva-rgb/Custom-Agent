@@ -78,6 +78,7 @@ class Turn:
     user_messages: list[dict[str, Any]] = field(default_factory=list)
     resumed: bool = False
     turn_record: dict[str, Any] | None = None  # an open turn's paused_turns row (FR-202)
+    answer: dict[str, Any] | None = None  # its model_answers row, from M63 (FR-211)
 
 
 @dataclass
@@ -105,6 +106,7 @@ class RunRecord:
     events: list[dict[str, Any]]
     interruptions: list[dict[str, Any]]
     unmatched: list[dict[str, Any]] = field(default_factory=list)  # ToolCalled events matching no call
+    answers: list[dict[str, Any]] = field(default_factory=list)  # model_answers rows, from M63 (FR-211)
     skips: dict[str, int] = field(default_factory=dict)
 
     def check(self) -> CheckReport:
@@ -138,6 +140,16 @@ def build(raw: dict[str, Any]) -> RunRecord:
             preamble.append(event)
     for turn in turns:
         turn.resumed = any(e["event_type"] == "RunResumed" for e in turn.events)
+    # From M63 (FR-211): a ModelCalled is joined to its model_answers row by event_seq; one with no row
+    # was written before M63 (or under a sink that could not join), and is paired as before.
+    answers = list(raw.get("answers") or ())
+    by_event = {a["event_seq"]: a for a in answers if a.get("event_seq") is not None}
+    called = {turn.model_called["sequence_no"] for turn in turns}
+    for answer in answers:
+        if answer.get("event_seq") not in called:  # none, or one naming no ModelCalled (M63 r1 N3)
+            skip("answer with no event")
+    for turn in turns:
+        turn.answer = by_event.get(turn.model_called["sequence_no"])
 
     # Pairing (before M63, FR-208): non-compaction ModelCalled with assistant messages, in order,
     # walking the events so compactions and message-only turns keep their places.
@@ -148,6 +160,22 @@ def build(raw: dict[str, Any]) -> RunRecord:
     calling = [t for t in turns if not t.compaction]
     for turn in turns:
         if turn.compaction:
+            ordered.append(turn)
+            continue
+        if turn.answer is not None:
+            # FR-208, from M63: its assistant message is the one its answer's message_seq names, none
+            # when that is null; an assistant message before it that no turn claims has no event.
+            left -= 1
+            seq = turn.answer.get("message_seq")
+            if seq is not None:
+                while j < len(assistants) and assistants[j]["sequence_no"] < seq:
+                    ordered.append(Turn(model_called=None, message=assistants[j]))
+                    j += 1
+                if j < len(assistants) and assistants[j]["sequence_no"] == seq:
+                    turn.message = assistants[j]
+                    j += 1
+                else:
+                    skip("answer message")
             ordered.append(turn)
             continue
         while j < len(assistants) and len(assistants) - j > left and not _same_calls(turn, assistants[j]):
@@ -201,6 +229,8 @@ def build(raw: dict[str, Any]) -> RunRecord:
     # Calls, their results and events, matched by tool_call_id within the turn, then by order.
     commands = list(raw["commands"])
     interruptions = list(raw["interruptions"])
+    # From M63 (FR-211): an interruption belongs to the call its message_seq and position name.
+    calls_at = {}
     open_seq = (raw["paused_turn"] or {}).get("sequence_no")
     unmatched = [e for e in preamble if e["event_type"] == "ToolCalled"]  # before any model call
     for turn in ordered:
@@ -212,6 +242,7 @@ def build(raw: dict[str, Any]) -> RunRecord:
         number = turn.message["sequence_no"]
         for position, call in enumerate(turn.message["tool_calls"]):
             turn.calls.append(ToolCallRecord(position, call, idempotency_key(raw["run_id"], number, position)))
+            calls_at[(number, position)] = turn.calls[-1]
         _match(turn.calls, turn.results, lambda r: r.get("tool_call_id"), "result")
         for kind, attribute in (("ToolCalled", "tool_called"), ("WorkspaceCommandEnded", "commands_ended")):
             for event in [e for e in turn.events if e["event_type"] == kind]:
@@ -237,6 +268,8 @@ def build(raw: dict[str, Any]) -> RunRecord:
         for record in turn.calls:
             for entry in list(interruptions):
                 item = entry["interruption"]
+                if item.get("message_seq") is not None:
+                    continue  # from M63: placed by its message_seq and position, below
                 if item.get("tool_call_id") == record.call.get("id") and str(item.get("interruption_id")) in named:
                     record.interruptions.append(entry)
                     interruptions.remove(entry)
@@ -244,6 +277,16 @@ def build(raw: dict[str, Any]) -> RunRecord:
                 if command.get("tool_call_id") == record.call.get("id"):
                     record.commands.append(command)
                     commands.remove(command)
+    for entry in list(interruptions):
+        item = entry["interruption"]
+        if item.get("message_seq") is None:
+            continue  # written before M63, or an input request (FR-133): placed below
+        interruptions.remove(entry)
+        record = calls_at.get((item["message_seq"], item.get("position")))
+        if record is None:
+            skip("interruption")
+        else:
+            record.interruptions.append(entry)
     reported = []
     for event in unmatched:
         if _criterion(event, raw):
@@ -266,7 +309,7 @@ def build(raw: dict[str, Any]) -> RunRecord:
         usage=raw["usage"], cost_usd=raw["cost_usd"], manifest=raw["manifest"], task=task,
         children=raw["children"], plans=raw["plans"], nodes=raw["nodes"], paused_turn=raw["paused_turn"],
         turns=ordered, preamble=preamble, messages=messages, events=events,
-        interruptions=raw["interruptions"], unmatched=reported, skips=skips)
+        interruptions=raw["interruptions"], unmatched=reported, answers=answers, skips=skips)
 
 
 def _same_calls(turn: Turn, message: dict[str, Any]) -> bool:
@@ -416,8 +459,17 @@ def _end(record: RunRecord, report: CheckReport) -> None:
     report._report("end: no terminal event", "a terminal event", None)
 
 
+# FR-211 (M63): stages whose call may have run, so that are not judged.
+_UNJUDGED_STAGES = ("cancelled", "unknown")
+
+
 def _ran(call: ToolCallRecord) -> bool | None:
-    """Whether a call reached step 6: before M63, by its ToolCalled, else by its result's source."""
+    """Whether a call reached step 6: from M63 by its result's stored stage (`ran` ran; `approval`, as
+    every stage before step 6, did not; one that may have run is unjudged); before M63 by its
+    ToolCalled, else by its result's source."""
+    stage = (call.result or {}).get("stage")
+    if stage is not None:
+        return None if stage in _UNJUDGED_STAGES else stage == "ran"
     if call.tool_called:
         return call.tool_called[-1]["payload"].get("started_at") is not None
     if call.result is None:

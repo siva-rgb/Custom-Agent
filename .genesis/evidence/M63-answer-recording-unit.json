@@ -1,0 +1,22 @@
+{
+  "task": "M63-answer-recording",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_answer_recording.py -q -p no:cacheprovider",
+  "started_at": "2026-12-09T02:23:21.836Z",
+  "observed_at": "2026-12-09T02:23:30.919Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": "..................................                                       [100%]\r\n34 passed in 8.37s\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "d69f51e8887d68bb0dff9cf52636a5c159d28f53",
+    "dirty": true
+  },
+  "source_hash": "94286600a92270825e484eec4a9f0c60926cc73ececec7100be9dc35ddf2d085",
+  "environment": {
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "82be0891d26c29e8105403fd07495ba3e689479bda5e400c3964b0483f23cef5"
+}

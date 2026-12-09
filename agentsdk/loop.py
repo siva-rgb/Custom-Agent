@@ -28,6 +28,7 @@ import json
 import jsonschema
 
 import asyncio
+import copy
 import dataclasses
 import uuid
 from collections.abc import Callable, Sequence
@@ -47,6 +48,7 @@ from .model import TEXT_DELTAS, ModelClient, ModelRequest, ModelResponse, StopRe
 from .outcomes import ApprovalRequired, Completed, Failed, RunInterruption, ToolExecutionOutcome
 from .primitives import Message, Role, ToolCall, ToolResult
 from .primitives import unstorable_reason
+from .recording import ModelAnswer, canonical, stage_of
 from .budget import BUDGET_EXCEEDED, tokens_of
 from .registry import add_costs
 from .timings import elapsed_ms, now_ns, wall_clock
@@ -322,8 +324,8 @@ class AgentLoop:
             last = getattr(resume, "last", None) or {}
             if resume.paused is not None:
                 calls = next(m for m in reversed(history) if m.role is Role.ASSISTANT).tool_calls
-                results = await self._execute_tool_calls(run_id, calls, principal_context, resumed=resume)
-                await self._append_tool(run_id, results, lost=resume.workspace_id if lost else None)
+                outcomes = await self._execute_tool_calls(run_id, calls, principal_context, resumed=resume)
+                await self._append_tool(run_id, outcomes, lost=resume.workspace_id if lost else None)
             else:
                 if history and history[-1].role is Role.ASSISTANT and (
                         not history[-1].tool_calls or last.get("stop_reason") in {s.value for s in _UNFINISHED}):
@@ -440,22 +442,25 @@ class AgentLoop:
                 compactor.reported(spent.prompt_tokens, len(history))
             called = self._model_called(turn, request, response, started_at, duration_ms, queued_ms, call_cost)
             combined = hasattr(self._sessions, "append_turn")  # FR-202 (M59): the Postgres store
+            # FR-211 (M63): on Postgres, the call's request hash and the model's answer before any hook.
+            answer = self._answer(request, response, called, "turn", turn) if combined else None
             if not combined:
                 await store(self._events.emit, EventType.MODEL_CALLED, called)
                 after = self._hook.after_model(response)
             else:
                 # FR-202, NFR-60 (M59): on Postgres ModelCalled goes with the assistant message, after the
-                # hook; a HALT, or a hook that raises, writes it alone, as the account above requires.
+                # hook; a HALT, or a hook that raises, writes it alone, as the account above requires --
+                # with its answer, in one store call (FR-211).
                 try:
                     after = self._hook.after_model(response)
                 except Exception:
                     try:
-                        await store(self._events.emit, EventType.MODEL_CALLED, called)
+                        await self._called_alone(called, answer)
                     except Exception:  # noqa: BLE001 - the hook's failure, not the event's, ends the run
                         pass
                     raise
                 if after.action is HookAction.HALT:
-                    await store(self._events.emit, EventType.MODEL_CALLED, called)
+                    await self._called_alone(called, answer)
             if after.action is HookAction.HALT:
                 return _outcome(meter, None, turn, error=after.reason or "halted by hook")
             if after.action is HookAction.MODIFY and after.replacement is not None:
@@ -470,7 +475,7 @@ class AgentLoop:
                 record = (self._paused_turns is not None and bool(response.tool_calls)
                           and response.stop_reason not in _UNFINISHED)
                 self._pause_seq = await store(self._sessions.append_turn, run_id, response.message, record,
-                                              self._events, EventType.MODEL_CALLED, called)
+                                              self._events, EventType.MODEL_CALLED, called, answer=answer)
                 self._recorded = record
             self._turn_number = self._number(self._pause_seq, stored)
 
@@ -484,8 +489,8 @@ class AgentLoop:
             # FR-50: none of this response's calls starts once the run has been
             # asked to stop. They were not begun, so they get no results.
             control.checkpoint()
-            results = await self._execute_tool_calls(run_id, response.tool_calls, principal_context)
-            await self._append_tool(run_id, results)
+            outcomes = await self._execute_tool_calls(run_id, response.tool_calls, principal_context)
+            await self._append_tool(run_id, outcomes)
 
         return _outcome(meter, None, max_turns, exhausted_turns=True)
 
@@ -543,6 +548,30 @@ class AgentLoop:
             "provider_name": self._provider_name,
         }
 
+    @staticmethod
+    def _answer(request: ModelRequest, response: ModelResponse, called: dict[str, Any], purpose: str,
+                turn: int) -> ModelAnswer:
+        """FR-211 (M63): a call's recording -- the request as the client received it, and the response
+        as the provider returned it, before any after_model hook."""
+        # M63 r1 F2: copies, so an after_model hook that changes the response in place cannot change what
+        # is recorded as the provider's. F3: a structured output with no storable JSON form is recorded
+        # as null rather than failing the write.
+        output = response.structured_output
+        if canonical(output) is None or unstorable_reason(output) is not None:
+            output = None
+        return ModelAnswer(request=request, purpose=purpose, turn=turn, stop_reason=called["stop_reason"],
+                           usage=called["usage"], cost_usd=called["cost_usd"], message=_copied(response.message),
+                           structured_output=_copied(output))
+
+    async def _called_alone(self, called: dict[str, Any], answer: ModelAnswer | None) -> None:
+        """A ModelCalled written alone (FR-202): on Postgres with its answer, in one store call (FR-211);
+        a session store without append_answer writes the event alone, as before M63."""
+        write = getattr(self._sessions, "append_answer", None)
+        if write is None or answer is None:
+            await self._control.store(self._events.emit, EventType.MODEL_CALLED, called)
+            return
+        await self._control.store(write, self._run_id, self._events, called, answer)
+
     async def _compact(
         self, run_id: str, turn: int, history: list[Message], view: list[Any], tokens: int,
         instructions: str | None, model_settings: dict[str, Any], meter: RunMeter,
@@ -598,7 +627,9 @@ class AgentLoop:
             self._budget.charge(spent, call_cost)
         called = self._model_called(turn, request, response, started_at, duration_ms, queued_ms, call_cost)
         called["purpose"] = "compaction"
-        await control.store(self._events.emit, EventType.MODEL_CALLED, called)
+        # FR-211 (M63): on Postgres its answer is recorded with it, as every model call's is.
+        await self._called_alone(called, self._answer(request, response, called, "compaction", turn)
+                                 if hasattr(self._sessions, "append_turn") else None)
         summary = response.message.content
         if not summary or not summary.strip():
             return "compaction_failed: the summarising call returned no summary"
@@ -653,8 +684,8 @@ class AgentLoop:
     async def _execute_tool_calls(
         self, run_id: str, tool_calls: Sequence[ToolCall], principal_context: PrincipalContext | None,
         resumed: Any = None,
-    ) -> list[ToolResult]:
-        """One response's calls, batch by batch, with results in issue order (FR-44).
+    ) -> list[ToolExecutionOutcome]:
+        """One response's calls, batch by batch, with their outcomes in issue order (FR-44).
 
         If the run is cancelled, or a call raises CancelledError, while these calls
         execute, every call of the response is still paired with a result before
@@ -721,11 +752,11 @@ class AgentLoop:
                     elif index not in outcomes:
                         with self._keyed(index):
                             outcomes[index] = await self._executor.cancelled(prepared.get(index, call))
-                await self._append_tool(run_id, _results(outcomes, len(tool_calls)))
+                await self._append_tool(run_id, _settled(outcomes, len(tool_calls)))
             except Exception:  # noqa: BLE001 - the cancellation, not a store failure, decides how the run ends
                 pass
             raise
-        return _results(outcomes, len(tool_calls))
+        return _settled(outcomes, len(tool_calls))
 
     def _batches(self, calls: Sequence[tuple[int, ToolCall]]) -> list[list[tuple[int, ToolCall]]]:
         """Consecutive batches, in the order the model issued the calls (FR-44).
@@ -819,7 +850,8 @@ class AgentLoop:
         if not ready and not refused:
             return
         try:
-            await self._control.store(self._paused_turns.prepared, ready, refused)
+            await self._control.store(self._paused_turns.prepared, ready, refused,
+                                      stages={index: stage_of(outcomes[index]) for index in refused})
         except RunLeaseLost:
             raise asyncio.CancelledError() from None  # FR-191: taken over, so the run stops writing
         except Exception as exc:  # noqa: BLE001 - not recorded, so none of the batch runs (NFR-30)
@@ -886,8 +918,11 @@ class AgentLoop:
         self._pause_seq, self._recorded = paused["sequence_no"], True
         self._paused = bool(paused.get("paused", True))  # FR-202: RunControl.paused follows the row's flag
         self._turn_number = paused["sequence_no"]  # FR-203: the keys the turn's calls had
+        marks = paused.get("stages") or {}
         for index, result in paused["finished"].items():
-            outcomes[index] = Completed(result=result)
+            mark = marks.get(index)  # FR-211 (M63): its stage and hash, as recorded; none before M63
+            outcomes[index] = Completed(result=result, stage=None if mark is None else mark.stage,
+                                        call_hash=None if mark is None else mark.call_hash)
         interruptions = self._interruptions()
         # FR-203 (M59): the run's MCP tools as its manifest recorded them (`mcp`), not by their names.
         mcp_tools = set(getattr(resumed, "mcp_tools", ()) or ())
@@ -974,31 +1009,41 @@ class AgentLoop:
             await self._run_ready(batch, outcomes, prepared)
         return True
 
-    async def _append_tool(self, run_id: str, results: Sequence[ToolResult], lost: str | None = None) -> None:
+    async def _append_tool(self, run_id: str, outcomes: Sequence[ToolExecutionOutcome], lost: str | None = None) -> None:
         """FR-196, FR-193: a turn's TOOL message removes its paused_turns row in its own transaction,
         so the paused flag is cleared first, and aclose() never detaches a run left without its row.
         The loop's only TOOL message write (M57 round 1 F1: every site, the cancelled turn's too).
         With `lost`, a recovered run's lost workspace (FR-204, M60) is recorded in its transaction."""
         self._paused = False
         self._recorded = False  # FR-202 (M59): the TOOL message removes the turn's row, paused or not
-        message = Message(role=Role.TOOL, tool_results=tuple(results))
+        message = Message(role=Role.TOOL, tool_results=tuple(outcome.result for outcome in outcomes))
+        # FR-211 (M63): each result's stage and call hash, written whenever the combined write is chosen;
+        # a turn whose results were finished before M63 has none, so none of its results carries one.
+        stages = None
+        if hasattr(self._sessions, "append_turn") and all(outcome.stage is not None for outcome in outcomes):
+            stages = [stage_of(outcome) for outcome in outcomes]
         if lost is not None:
-            await self._record_lost(run_id, [message], lost)
+            await self._record_lost(run_id, [message], lost, stages=stages)
             return
-        await self._control.store(self._sessions.append, run_id, message)
+        if stages is None:
+            await self._control.store(self._sessions.append, run_id, message)
+            return
+        await self._control.store(self._sessions.append, run_id, message, stages=stages)
 
     async def _record_lost(self, run_id: str, messages: list[Message], workspace_id: str | None, *,
-                           notice: bool = True) -> None:
+                           notice: bool = True, stages: list[Any] | None = None) -> None:
         """FR-199 (M57), FR-204 (M60): the model's next turn is told its workspace was lost, in a message
         the SDK writes -- on Postgres with the loss itself, in one transaction, so a second recovery
         writes no second notice. A run ending from its stored message records the loss alone."""
         messages = [*messages, Message(role=Role.USER, content=WORKSPACE_LOST)] if notice else list(messages)
         combined = getattr(self._sessions, "append_lost", None)
+        marked = {} if stages is None else {"stages": stages}
         if combined is not None and workspace_id is not None:
-            await self._control.store(combined, run_id, messages, workspace_id)
+            await self._control.store(combined, run_id, messages, workspace_id, **marked)
             return
         for message in messages:
-            await self._control.store(self._sessions.append, run_id, message)
+            await self._control.store(self._sessions.append, run_id, message,
+                                      **(marked if message.role is Role.TOOL else {}))
 
     async def _finish(self, index: int, outcome: ToolExecutionOutcome) -> ToolExecutionOutcome:
         """FR-196: an outcome decided without running -- rejected, failed re-resolution, workspace lost,
@@ -1007,7 +1052,8 @@ class AgentLoop:
         FR-202 (M59): whenever the turn has its row, paused or not."""
         if self._recorded:
             try:
-                await self._control.store(self._paused_turns.finished, index, outcome.result)
+                await self._control.store(self._paused_turns.finished, index, outcome.result,
+                                          stages=stage_of(outcome))
             except Exception:  # noqa: BLE001 - decided again on resume, as before
                 pass
         return outcome
@@ -1035,7 +1081,7 @@ class AgentLoop:
         outcome = await self._executor.run_prepared(prepared, slot)
         if prepared.state.ran:
             try:
-                await self._control.store(marks.finished, index, outcome.result)
+                await self._control.store(marks.finished, index, outcome.result, stages=stage_of(outcome))
             except Exception:  # noqa: BLE001 - left started: a resume reports it unknown (FR-198)
                 pass
         return outcome
@@ -1123,8 +1169,12 @@ class AgentLoop:
         else:
             # Recorded in issue order. One a standing decision covers is recorded with that
             # decision in one step, so it is never listed as pending (FR-114).
+            # FR-211 (M63): on Postgres each names its assistant message and its call's position.
+            placed = hasattr(self._sessions, "append_turn") and self._pause_seq is not None
             staged = {index: replace(approvals[index], created_at=now,
-                                     expires_at=now + timedelta(seconds=self._approval_timeout))
+                                     expires_at=now + timedelta(seconds=self._approval_timeout),
+                                     message_seq=self._pause_seq if placed else None,
+                                     position=index if placed else None)
                       for index in sorted(approvals)}
             try:
                 covered = await standing_for(list(staged.values()))
@@ -1143,6 +1193,7 @@ class AgentLoop:
                         self._pause_seq, {index: outcome.result for index, outcome in outcomes.items()},
                         {index: (call.tool_call, staged[index].interruption_id if index in staged else None)
                          for index, call in prepared.items() if index not in outcomes},
+                        stages={index: stage_of(outcome) for index, outcome in outcomes.items()},
                         **self._owned())
                 except Exception as exc:  # noqa: BLE001 - not recorded, so none waits or runs
                     self._control.pausing = False
@@ -1329,14 +1380,22 @@ def _recordable(model: str | None) -> str | None:
     return model if model is None or unstorable_reason(model) is None else None
 
 
-def _results(outcomes: dict[int, ToolExecutionOutcome], count: int) -> list[ToolResult]:
-    """Each call's result in issue order. By here every call has a Completed or Failed
+def _copied(value: Any) -> Any:
+    """A deep copy of what a recording keeps, or the value itself when it cannot be copied."""
+    try:
+        return copy.deepcopy(value)
+    except Exception:  # noqa: BLE001 - recorded as it is rather than failing the run
+        return value
+
+
+def _settled(outcomes: dict[int, ToolExecutionOutcome], count: int) -> list[ToolExecutionOutcome]:
+    """Each call's outcome in issue order. By here every call has a Completed or Failed
     outcome: one that required approval ran, was rejected, or was cancelled (FR-114)."""
     results = []
     for index in range(count):
         outcome = outcomes[index]
         if isinstance(outcome, (Completed, Failed)):
-            results.append(outcome.result)
+            results.append(outcome)
         else:  # pragma: no cover - the loop settles every approval before its results
             raise AssertionError(
                 f"ToolExecutor returned {type(outcome).__name__} with no result; "

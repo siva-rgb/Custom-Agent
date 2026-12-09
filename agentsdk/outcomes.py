@@ -15,7 +15,7 @@ from enum import Enum
 from typing import Any
 
 from .errors import ToolError
-from .primitives import ToolResult
+from .primitives import ToolCall, ToolResult
 
 
 class InterruptionKind(str, Enum):
@@ -55,6 +55,10 @@ class RunInterruption:
     agent_id: str | None = None
     trigger: str | None = None
     expires_at: datetime | None = None
+    # FR-211 (M63): on Postgres, the assistant message's sequence_no and the call's position among its
+    # calls. None in memory, for an input request (FR-133), and on rows written before M63.
+    message_seq: int | None = None
+    position: int | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +78,11 @@ class ToolExecutionOutcome:
 @dataclass(frozen=True)
 class Completed(ToolExecutionOutcome):
     result: ToolResult
+    # FR-211 (M63): how far the call got, and the post-hook call its hash is taken of (or, read back
+    # from a turn record, the hash itself). They travel with the outcome, never on the ToolResult.
+    stage: str | None = None
+    call: ToolCall | None = None
+    call_hash: str | None = None
     reachable_in_phase0 = True
 
 
@@ -81,6 +90,9 @@ class Completed(ToolExecutionOutcome):
 class Failed(ToolExecutionOutcome):
     error: ToolError
     result: ToolResult
+    stage: str | None = None  # FR-211 (M63), as Completed's
+    call: ToolCall | None = None
+    call_hash: str | None = None
     reachable_in_phase0 = True
 
 
