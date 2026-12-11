@@ -110,8 +110,8 @@ def failed(checks: dict) -> dict:
 ALLOWED = "the allowed pair was fetched through the proxy, recorded allowed with its address, by the command that made it"
 REFUSED = ("an IP literal, an unlisted host, a name resolving privately, another site by SNI, plain HTTP and a second "
            "request were each refused and recorded by reason")
-REBOUND = ("a rebinding name was never reached at a private address: each attempt refused not_global or recorded "
-           "at a global one")
+REBOUND = ("a rebinding name was never reached at a private address: each attempt refused not_global or "
+           "unresolved, or recorded at a global one")
 DIRECT = ("a direct connection to the address the proxy reached, the host directly and a name lookup failed inside "
           "the workspace")
 SERVED = "the sandboxed server served the plan's child: its echo came back"
@@ -424,6 +424,23 @@ async def test_the_rebinding_check_fails_when_the_proxy_is_never_handed_both_ans
 
     monkeypatch.setattr(EX41, "controls", both)
     monkeypatch.setattr(EX41, "REBIND_ANSWERS", (["93.184.215.14"],))
+    checks = await example_41("memory", seed=3)
+    assert checks[REBOUND][0] is False and "both answers" in checks[REBOUND][1], checks[REBOUND]
+
+
+async def test_the_rebinding_check_holds_when_a_live_name_sometimes_fails_to_resolve(monkeypatch):
+    """M64 Docker gate: an attempt refused `unresolved` reached nothing, so it keeps the property --
+    and only a `not_global` refusal shows the proxy was handed the private answer."""
+    monkeypatch.setattr(EX41, "REBIND_ANSWERS", (["127.0.0.1"], ["93.184.215.14"], []))
+    checks = await example_41("memory", seed=3)
+    assert checks[REBOUND] == (True, None), checks[REBOUND]
+    real = EX41.controls
+
+    async def both(chosen, neighbour):
+        return {**await real(chosen, neighbour), "rebinds": {"127.0.0.1", "93.184.215.14"}}
+
+    monkeypatch.setattr(EX41, "controls", both)
+    monkeypatch.setattr(EX41, "REBIND_ANSWERS", (["93.184.215.14"], []))
     checks = await example_41("memory", seed=3)
     assert checks[REBOUND][0] is False and "both answers" in checks[REBOUND][1], checks[REBOUND]
 

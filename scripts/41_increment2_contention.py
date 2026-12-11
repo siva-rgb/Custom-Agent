@@ -85,6 +85,10 @@ HOST = ("192.168.65.254", 5432)  # Docker Desktop's address for the host, and th
 # A public name (rbndr.us) answering 127.0.0.1 or 1.1.1.1 at random, with no caching.
 REBIND = "7f000001.01010101.rbndr.us"
 REBIND_TRIES = 12  # a second apart: a resolver may hold an answer for one (M47 Docker run)
+# Then on, at most to REBIND_MAX, until the probe has seen one attempt let through and one refused: a
+# resolver held one answer through all 12 (M55, M64 Docker gates). A refusal for want of any answer
+# looks the same from inside; the check below tells them apart, so all-unresolved refusals still fail.
+REBIND_MAX = 40
 REBIND_LOOKUPS = 60  # at most, from a container on the bridge, until it gives two answers: an upstream
 # resolver held one answer through 12 lookups (M47 live run)
 # The fake's rotation: loopback, then example.com's fake address.
@@ -133,8 +137,16 @@ EGRESS = NL.join([
     "attempt('not_connect', lambda: raw(b'GET http://example.com/ HTTP/1.1\\r\\nHost: example.com\\r\\n'",
     "                                   + auth.encode() + b'\\r\\n\\r\\n'))",
     "attempt('second_request', lambda: raw(connect('example.com:443'), connect('example.org:443')))",
-    f"for _ in range({REBIND_TRIES}):",
-    f"    attempt('rebind', lambda: raw(connect('{REBIND}:443'), hello('{REBIND}')))",
+    "outcomes = set()",
+    f"for tried in range(1, {REBIND_MAX} + 1):",
+    "    try:",
+    f"        status = raw(connect('{REBIND}:443'), hello('{REBIND}'))",
+    "        print('rebind', status, flush=True)",
+    "        outcomes.add(status.startswith('HTTP/1.1 200'))",
+    "    except Exception as exc:",
+    "        print('rebind', 'failed', type(exc).__name__, flush=True)",
+    f"    if tried >= {REBIND_TRIES} and outcomes == {{True, False}}:",
+    "        break",
     "    time.sleep(1.1)",
     "def dial(address):",
     "    try:",
@@ -868,18 +880,19 @@ async def demonstrate(runner: RecordingRunner, orchestrator: Orchestrator, chose
         if len(rebinding) != tried:
             return f"{len(rebinding)} row(s) for {tried} attempt(s)"
         # The attack needs the proxy handed both answers: a check of the public one, then a dial.
-        if not ({r.allowed for r in rebinding} == {True, False}):
-            return f"the proxy was never handed both answers: {sorted({r.reason for r in rebinding})}"
+        if not (any(r.allowed for r in rebinding) and any(r.reason == "not_global" for r in rebinding)):
+            return f"the proxy was never handed both answers: {sorted({str(r.reason) for r in rebinding})}"
         # An allowed attempt reached what answers at the global address it checked -- nothing
         # answers on loopback inside the proxy's container -- so it never resolved again (FR-161).
+        # A live name may also fail to resolve: refused `unresolved`, that attempt reached nothing.
         return next((f"an attempt was recorded {r.reason} at {r.address}, {r.bytes_in} byte(s) back"
                      for r in rebinding
-                     if not ((not r.allowed and r.reason == "not_global")
+                     if not ((not r.allowed and r.reason in ("not_global", "unresolved"))
                              or (r.allowed and r.address and ipaddress.ip_address(r.address).is_global
                                  and (r.bytes_in or 0) > 0))), None)
 
-    check("a rebinding name was never reached at a private address: each attempt refused not_global or recorded "
-          "at a global one", probed and tried, "the rebinding name was never tried", never_private)
+    check("a rebinding name was never reached at a private address: each attempt refused not_global or unresolved, "
+          "or recorded at a global one", probed and tried, "the rebinding name was never tried", never_private)
 
     if docker:
         # On Docker only: the fake has no network, so there these can never fail (F8, DECISION-26009e04).

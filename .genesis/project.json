@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-12-09T09:27:18.539Z"
+    "updated_at": "2026-12-11T17:05:48.160Z"
   },
   "policy": {
     "ponytail": "full",
@@ -25,7 +25,7 @@
   "lifecycle": {
     "phase": "build",
     "status": "active",
-    "active_task": "M64-replay-model",
+    "active_task": "M65-replay-tools",
     "blocker": null,
     "next_action": "Run the task pre-flight."
   },
@@ -3383,6 +3383,38 @@
       "status": "accepted",
       "source": "owner, 2026-12-02 session",
       "recorded_at": "2026-12-02T09:46:04.041Z"
+    },
+    {
+      "id": "DECISION-92e9d4e6",
+      "title": "M64 gates: one Docker failure in example 41's live rebinding check, isolated, rerun parked to 2026-12-10 (owner)",
+      "text": "Gates run 1 on M64 after the round-1 repairs: unit pass, regression pass, docker 250 passed and 1 failed: test_on_docker_example_41_holds_every_check[memory-8], the proxy was never handed both answers of the live rebinding name, only allowed, so the attack's precondition went unmet (as DECISION-99e58ce0 at M55); no private connection. M64 touches no egress or DNS code. Isolated: the example 41 Docker test alone, 20 cases, all passed (25 min). Owner chose to park and rerun the gates unchanged on 2026-12-10.",
+      "status": "accepted",
+      "source": "M64 gates run 1, owner 2026-12-09",
+      "recorded_at": "2026-12-09T18:19:44.237Z"
+    },
+    {
+      "id": "DECISION-e2989930",
+      "title": "M64 gates run 2: one regression failure in example 31's offline port-file read, isolated, gates rerun unchanged (owner)",
+      "text": "Gates run 2 on source hash 3194af28 (2026-12-10): unit pass, docker pass, regression 4706 passed and 1 failed: test_distribution test_every_example_runs_offline_outside_the_repository, example 31 hit PermissionError reading its poison.port file right after the server's os.replace (a Windows file lock on the just-renamed file). M64 touches neither example 31 nor MCP; run 1's regression passed on the same hash. Isolated: the test alone passed (74 s). Owner chose to rerun the gates unchanged, leaving example 31's race as it is.",
+      "status": "accepted",
+      "source": "M64 gates run 2, owner 2026-12-10",
+      "recorded_at": "2026-12-10T13:54:44.743Z"
+    },
+    {
+      "id": "DECISION-5fa68846",
+      "title": "M64 gates run 3: example 41's live rebinding check failed again (name unresolved), gates rerun unchanged (owner)",
+      "text": "Gates run 3 on source hash 3194af28 (2026-12-10/11): unit 39 passed, regression 4707 passed, docker 250 passed and 1 failed: test_on_docker_example_41_holds_every_check[memory-8], an attempt on the live rebinding name was recorded unresolved (no address), the same external-DNS dependency as run 1 (DECISION-92e9d4e6) and M55 (DECISION-99e58ce0). M64 touches no egress or DNS code; run 2's docker gate passed on this hash. Genesis gate runs every gate together. Owner chose to rerun the gates unchanged.",
+      "status": "accepted",
+      "source": "M64 gates run 3, owner 2026-12-11",
+      "recorded_at": "2026-12-11T02:13:27.930Z"
+    },
+    {
+      "id": "DECISION-85b81936",
+      "title": "M64: the gates' two flaky checks fixed, not rerun again (owner)",
+      "text": "Owner (2026-12-11): rather than rerun into a likely failure, fix the issue then rerun. Gate run 4 was stopped (process tree killed). Fixed: (1) example 41's live rebinding probe now tries at least 12 times and on, at most 40, until it has seen one attempt let through and one refused (a resolver held one answer through 12: M55, M64 run 1); its check accepts an attempt refused unresolved (reached nothing; M64 run 3) and requires a not_global refusal as the attack's precondition; the check's name gains 'or unresolved' in tests/test_increment2_contention.py REBOUND, plus a test of both cases; both new conditions mutation-checked; example 41 on Docker 20/20. (2) examples 31 and 29 retry reading their server's port file while Windows holds the just-renamed file (M64 run 2), as tests/test_mcp_http.py's fixture already does; 345 tests over them pass. agentsdk/api.py, examples 29 and 31 restored to LF endings as in HEAD. This reverses DECISION-e2989930's leaving example 31 as it was.",
+      "status": "accepted",
+      "source": "M64 gates runs 1-4, owner 2026-12-11",
+      "recorded_at": "2026-12-11T02:54:54.729Z"
     }
   ],
   "knowledge": [
@@ -9585,7 +9617,7 @@
     {
       "id": "M64-replay-model",
       "outcome": "A recorded run whose calls all ran is re-run in memory with recorded answers served and compared, budgets charged from the record, its end compared, nothing written and nothing live called (example 52)",
-      "state": "active",
+      "state": "done",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9603,29 +9635,49 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_replay.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M64-replay-model-unit.json",
+            "source_hash": "377b8177261f59987e3e79a8c60bd8540b56fa247f888a35e7b2a0d52f065406",
+            "hash": "78c491068ddb8cf00f789e8dbee62588d39342052ac253035d527859baefbf45",
+            "observed_at": "2026-12-11T09:10:39.789Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M64-replay-model-regression.json",
+            "source_hash": "377b8177261f59987e3e79a8c60bd8540b56fa247f888a35e7b2a0d52f065406",
+            "hash": "a2a352b8e67ce7b44606e8be6947644e8c25dd0c07431a6fc5c0f89bd70731e4",
+            "observed_at": "2026-12-11T12:09:02.067Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py tests/test_replay.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M64-replay-model-docker.json",
+            "source_hash": "377b8177261f59987e3e79a8c60bd8540b56fa247f888a35e7b2a0d52f065406",
+            "hash": "b7a627f98fa8ca8be0981d40154bb03eec70be86f5c6fb1ab378a3c3f9cc3fe1",
+            "observed_at": "2026-12-11T14:49:01.309Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "Owner approved 2026-12-11 after run 6: unit 39, regression 4708, docker 251 passed; review round 1 F1-F6 fixed; ex29/31/41 flake fixes per DECISION-85b81936; run 5 Docker failures were Wi-Fi drops",
+            "source_hash": "377b8177261f59987e3e79a8c60bd8540b56fa247f888a35e7b2a0d52f065406",
+            "observed_at": "2026-12-11T17:05:47.757Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -9634,12 +9686,12 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:08.451Z",
-      "updated_at": "2026-12-08T15:42:28.889Z"
+      "updated_at": "2026-12-11T17:05:48.159Z"
     },
     {
       "id": "M65-replay-tools",
       "outcome": "A re-run's tool side: steps 1 to 5 run live and decide only the stage, call hashes and needs-approval compared, recorded decisions served without waiting, stored results always entering history",
-      "state": "queued",
+      "state": "active",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -12829,6 +12881,15 @@
       "task": "M63-answer-recording",
       "human": "siva-rgb (owner)",
       "reason": "Owner approved 2026-12-09 after review round 1 (rejected) and its repairs: F1-F6 and N1-N4 fixed in M63, N5 declared for M65; Docker allow-list widened by owner decision; unit, regression and docker gates pass on the current hash.",
+      "revision": null
+    },
+    {
+      "id": "277eb617-65f5-4882-b47f-35c7149ddef6",
+      "at": "2026-12-11T17:05:47.757Z",
+      "action": "approve",
+      "task": "M64-replay-model",
+      "human": "siva-rgb (owner)",
+      "reason": "Owner approved 2026-12-11 after run 6: unit 39, regression 4708, docker 251 passed; review round 1 F1-F6 fixed; ex29/31/41 flake fixes per DECISION-85b81936; run 5 Docker failures were Wi-Fi drops",
       "revision": null
     }
   ],

@@ -94,6 +94,7 @@ from .primitives import (
 )
 
 from .replay import CheckReport, Discrepancy, RunRecord
+from .rerun import Divergence, ReplayResult
 from .version import __version__
 
 __all__ = [
@@ -213,6 +214,8 @@ __all__ = [
     "RunRecord",
     "CheckReport",
     "Discrepancy",
+    "ReplayResult",
+    "Divergence",
     "OutcomeUnknown",
     "WorkspaceLost",
     "PlanNotFound",

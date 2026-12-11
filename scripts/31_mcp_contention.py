@@ -351,12 +351,16 @@ def start_http(role: str, folder: Path, key: str, without: set) -> tuple[subproc
     process.stdin.write(key + "\n")
     process.stdin.close()
     deadline = time.monotonic() + 60
-    while not port_file.exists():
+    while True:
+        try:
+            # Windows may hold a just-renamed file open for a moment (M64 regression gate).
+            return process, f"http://127.0.0.1:{port_file.read_text(encoding='utf-8')}/mcp"
+        except (FileNotFoundError, PermissionError):
+            pass
         if process.poll() is not None or time.monotonic() > deadline:
             process.kill()
             raise RuntimeError(f"the example's {role} server did not start")
         time.sleep(0.05)
-    return process, f"http://127.0.0.1:{port_file.read_text(encoding='utf-8')}/mcp"
 
 
 def servers_for(folder: Path, urls: dict, key: str, token: str, without: set) -> list:

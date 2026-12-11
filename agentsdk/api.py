@@ -539,6 +539,18 @@ def _output_contract(config: RunConfig) -> dict[str, Any] | None:
     return {"schema_hash": hashlib.sha256(canonical.encode("utf-8")).hexdigest(), "strict": config.strict_output}
 
 
+def model_settings(model_id: str | None, max_output_tokens: int | None,
+                   reasoning_effort: ReasoningEffort | None) -> dict[str, Any]:
+    """A run's request settings: only what the caller set, so a run that sets none of M9's options
+    sends exactly the request it sent before M9 (NFR-12). A re-run builds them the same way (FR-212)."""
+    settings: dict[str, Any] = {"model": model_id} if model_id else {}
+    if max_output_tokens is not None:
+        settings["max_tokens"] = max_output_tokens
+    if reasoning_effort is not None:
+        settings["reasoning_effort"] = reasoning_effort.value
+    return settings
+
+
 def _run_timing(control: RunControl) -> dict[str, Any]:
     """FR-57: the run's start and duration, for its terminal event."""
     if control.started_ns is None:
@@ -1258,19 +1270,23 @@ class Runner:
     def _sent_specs(self, spec: AgentSpec, config: RunConfig) -> list[Any]:
         """FR-197 (M57): the specs of the non-MCP tools a run of `spec` is sent, as _run builds its
         registry, built without a workspace or pool: a resume compares them before it writes."""
+        return [tool.spec for tool in self._sent_tools(spec, config)]
+
+    def _sent_tools(self, spec: AgentSpec, config: RunConfig) -> list[Tool]:
+        """The non-MCP tools a run of `spec` is sent, in `_run`'s order, bound to no workspace or
+        pool: what a resume compares (FR-197) and what a re-run resolves against (FR-212, M64)."""
         policy = config.context_policy
         registry = self._registry if policy is None else policy.visible(self._registry, spec.tool_profile)
-        sent = list(registry.specs())
+        sent = [registry.get(name) for name in registry.names()]
         if spec.workspace is not None and self._workspaces is not None:
             from .workspace.tools import NAMES, workspace_tools
 
-            sent += [t.spec for t in workspace_tools(None, spec.workspace,
-                                                      [n for n in NAMES if n in spec.tool_profile],
-                                                      self._workspaces.setup_bound(spec.workspace))]
+            sent += workspace_tools(None, spec.workspace, [n for n in NAMES if n in spec.tool_profile],
+                                    self._workspaces.setup_bound(spec.workspace))
             if _delegates(spec):
                 from .delegation import delegate_tool
 
-                sent.append(delegate_tool(spec.delegate, None, None, config.principal_context).spec)
+                sent.append(delegate_tool(spec.delegate, None, None, config.principal_context))
         return sent
 
     async def resume(self, run_id: str, spec: AgentSpec, config: RunConfig) -> RunHandle:
@@ -1401,6 +1417,17 @@ class Runner:
         if raw is None:
             raise RunNotFound()
         return build(raw)
+
+    async def replay(self, run_id: str, spec: AgentSpec, config: RunConfig) -> Any:
+        """FR-212 (M64): the run driven again in memory with this spec and config, every model answer
+        and tool result served from its record, and a `ReplayResult` returned: its status, reason,
+        output, events and `divergence`, None when every turn matched. Writes to no store, exports no
+        telemetry, and calls no model, tool, MCP server, workspace provider or child run (NFR-66).
+        Refused `RunNotReplayable`, naming why, before anything runs; another tenancy's run, or none,
+        `RunNotFound` (NFR-67)."""
+        from .rerun import replay
+
+        return await replay(self, run_id, spec, config)
 
     async def abandon(self, run_id: str, tenant_id: str, project_id: str, reason: str | None = None) -> RunResult:
         """FR-205 (M60, P6-D27): a listed run ended `cancelled`, whatever its refusal, without its spec,
@@ -1619,9 +1646,11 @@ class Runner:
         lease = BudgetGovernor.for_single_run(config.budget).lease(SINGLE_RUN)
         return replace(config, budget_lease=lease)
 
-    def _open(self, spec: AgentSpec, config: RunConfig, run_id: str | None = None) -> _OpenedRun:
+    def _open(self, spec: AgentSpec, config: RunConfig, run_id: str | None = None, *,
+              in_memory: bool = False) -> _OpenedRun:
         """Everything decided before a run starts; configuration errors raise here. A resume
-        (FR-197) opens the run it resumes, under a fresh owner."""
+        (FR-197) opens the run it resumes, under a fresh owner; a re-run (FR-212, M64) opens it
+        `in_memory`, its events kept in memory and no store asked for anything."""
         run_id = str(uuid.uuid4()) if run_id is None else run_id
         from .leases import new_owner
 
@@ -1631,7 +1660,7 @@ class Runner:
                          lease_seconds=self._lease_seconds if self._leased() else None)
         events: EventSink = (
             self._persistence.event_sink_for(scope)
-            if self._persistence is not None
+            if self._persistence is not None and not in_memory
             else InMemoryEventSink(config.tenant_id, config.project_id, run_id)
         )
         client_key, model_id = self._resolve_model(spec, config)
@@ -2237,20 +2266,12 @@ class Runner:
             paused_turns=self._paused_turns(scope, config),
         )
 
-        # Only what the caller set: a run that sets none of M9's options sends
-        # exactly the request it sent before M9 (NFR-12).
-        model_settings: dict[str, Any] = {"model": model_id} if model_id else {}
-        if max_output_tokens is not None:
-            model_settings["max_tokens"] = max_output_tokens
-        if reasoning_effort is not None:
-            model_settings["reasoning_effort"] = reasoning_effort.value
-
         outcome = await loop.run(
             run_id,
             task,
             max_turns=config.max_turns,
             instructions=spec.instructions,
-            model_settings=model_settings,
+            model_settings=model_settings(model_id, max_output_tokens, reasoning_effort),
             principal_context=config.principal_context,
             resume=resume,
             task_stored=task_stored,

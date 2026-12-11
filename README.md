@@ -669,6 +669,28 @@ its call. `Runner.reconstruct` joins all of this to the run's turns. A run
 written before M63 has none of it and still rebuilds as before. In memory,
 nothing is recorded.
 
+Since M64 a recorded run can be re-run in memory, to see whether today's agent
+would still make the same decisions:
+
+```python
+replayed = await runner.replay(run_id, spec, config)
+print(replayed.status, replayed.divergence)  # None when every turn matched
+```
+
+The run's own loop drives again with the spec and config you pass, but every
+model answer comes from the record. Before an answer is served, the request the
+loop built is hashed and compared with the recorded hash, and your
+`after_model` hook's result is compared with the stored message. Each tool call
+goes through its checks as live and gets its stored result; the tool never
+runs. Budgets are charged from the recorded costs, so a run stopped by its
+budget stops in the same place. The first difference ends the re-run with a
+`Divergence` naming the turn and what differed (`request`, `message`,
+`model call` or `end`). A re-run writes nothing, exports no telemetry, and
+calls no model, tool, MCP server, workspace or child run. It refuses, before
+anything runs, a run that is still going, a child, a plan run, an MCP run, and
+a run recorded before M63. [`52_replay.py`](scripts/52_replay.py) shows each
+case; M65 adds the tool side (each call's stage and hash, and approvals).
+
 ## Timings and telemetry
 
 Every `ModelCalled` and `ToolCalled` event records when the call started, its

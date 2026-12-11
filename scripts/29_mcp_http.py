@@ -119,13 +119,17 @@ def start_server(key: str) -> tuple[subprocess.Popen, str]:
     process.stdin.write(key + "\n")
     process.stdin.close()
     deadline = time.monotonic() + 60
-    while not os.path.exists(port_file):
+    while True:
+        try:
+            # Windows may hold a just-renamed file open for a moment (M64 regression gate).
+            with open(port_file, encoding="utf-8") as f:
+                return process, f"http://127.0.0.1:{f.read()}/mcp"
+        except (FileNotFoundError, PermissionError):
+            pass
         if process.poll() is not None or time.monotonic() > deadline:
             process.kill()
             raise RuntimeError("the example's server did not start")
         time.sleep(0.05)
-    with open(port_file, encoding="utf-8") as f:
-        return process, f"http://127.0.0.1:{f.read()}/mcp"
 
 
 async def demonstrate(model, model_id: str, persistence=None):
