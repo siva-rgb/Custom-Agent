@@ -570,15 +570,15 @@
 
 ### M65-replay-tools — A re-run's tool side: steps 1 to 5 run live and decide only the stage, call hashes and needs-approval compared, recorded decisions served without waiting, stored results always entering history
 
-- state/risk: active / high
+- state/risk: done / high
 - requirements: FR-212, FR-213, AC-122
 - scope: not bounded
-- gates: unit: .venv\Scripts\python.exe -m pytest tests/test_replay.py -q -p no:cacheprovider, regression: .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider, docker: .venv\Scripts\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py tests/test_replay.py -m docker -q -p no:cacheprovider, independent-review: pending
+- gates: unit: .venv\Scripts\python.exe -m pytest tests/test_replay.py -q -p no:cacheprovider, regression: .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider, docker: .venv\Scripts\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py tests/test_replay.py -m docker -q -p no:cacheprovider, independent-review: pass
 - next: Run the task pre-flight.
 
 ### M66-replay-recovered — Compacted, recovered, abandoned and delegating runs re-run as one continuous run: resets at each stored RunResumed, superseded answers skipped, the lost notice placed, children's spend charged
 
-- state/risk: queued / high
+- state/risk: active / high
 - requirements: FR-214, AC-123
 - scope: not bounded
 - gates: unit: .venv\Scripts\python.exe -m pytest tests/test_replay_recovered.py -q -p no:cacheprovider, regression: .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider, docker: .venv\Scripts\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py tests/test_replay.py tests/test_replay_recovered.py -m docker -q -p no:cacheprovider, independent-review: pending

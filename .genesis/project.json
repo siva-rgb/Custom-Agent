@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-12-11T17:05:48.160Z"
+    "updated_at": "2026-12-12T16:08:27.715Z"
   },
   "policy": {
     "ponytail": "full",
@@ -25,7 +25,7 @@
   "lifecycle": {
     "phase": "build",
     "status": "active",
-    "active_task": "M65-replay-tools",
+    "active_task": "M66-replay-recovered",
     "blocker": null,
     "next_action": "Run the task pre-flight."
   },
@@ -3415,6 +3415,14 @@
       "status": "accepted",
       "source": "M64 gates runs 1-4, owner 2026-12-11",
       "recorded_at": "2026-12-11T02:54:54.729Z"
+    },
+    {
+      "id": "DECISION-48b15792",
+      "title": "M65: unjudged calls run no step at a re-run",
+      "text": "At a re-run (FR-212), a call whose stored stage is cancelled, unknown or lost runs none of steps 1 to 5: no before_tool hook and no needs_approval sees it. FR-212 says only that nothing of steps 1 to 5 is compared for such a call; P6-D35 says the steps run as live. The record cannot tell a cancelled call that was prepared from one that never was, and a hook or check run for a call its live run never prepared would be a step the live run never made. Raised as nit N4 by the M65 round 1 review (Fable 5.2); pinned by test_a_run_cancelled_before_a_later_call_needing_approval_was_prepared_ends_as_recorded and test_a_call_that_may_have_run_or_was_lost_is_not_judged. M66 re-runs recovered runs (unknown, lost) under the same rule.",
+      "status": "accepted",
+      "source": ".genesis/reviews/M65-review-prompt.md",
+      "recorded_at": "2026-12-12T07:19:46.544Z"
     }
   ],
   "knowledge": [
@@ -9691,7 +9699,7 @@
     {
       "id": "M65-replay-tools",
       "outcome": "A re-run's tool side: steps 1 to 5 run live and decide only the stage, call hashes and needs-approval compared, recorded decisions served without waiting, stored results always entering history",
-      "state": "active",
+      "state": "done",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9708,29 +9716,49 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_replay.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M65-replay-tools-unit.json",
+            "source_hash": "af94e271f46c39651cfa926be819d6b0f8ca664f69d11d28aba14fbecaf618e8",
+            "hash": "53b5f36c1dcd7906447db3c67966f7efecf31eb21e9d033e77e91a95d84cfa4a",
+            "observed_at": "2026-12-12T07:45:40.922Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M65-replay-tools-regression.json",
+            "source_hash": "af94e271f46c39651cfa926be819d6b0f8ca664f69d11d28aba14fbecaf618e8",
+            "hash": "70e99b5d2688231bbe67f0faae7b79c03f863065fd570ff7cbab81dcc4d4f544",
+            "observed_at": "2026-12-12T11:11:26.459Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py tests/test_replay.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M65-replay-tools-docker.json",
+            "source_hash": "af94e271f46c39651cfa926be819d6b0f8ca664f69d11d28aba14fbecaf618e8",
+            "hash": "4569a61a9c88be293dfa126c12a86a8de81659c568888dbee10f7954f0e085fb",
+            "observed_at": "2026-12-12T14:03:29.828Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "Owner reviewed M65: unit, regression and Docker gates pass; review round 1 ledger F1-F2, N1-N4 fixed or recorded (DECISION-48b15792), idempotency-key fix, two near-equivalent surviving mutants disclosed",
+            "source_hash": "af94e271f46c39651cfa926be819d6b0f8ca664f69d11d28aba14fbecaf618e8",
+            "observed_at": "2026-12-12T16:08:27.259Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -9739,12 +9767,12 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:08.723Z",
-      "updated_at": "2026-12-08T15:42:29.070Z"
+      "updated_at": "2026-12-12T16:08:27.715Z"
     },
     {
       "id": "M66-replay-recovered",
       "outcome": "Compacted, recovered, abandoned and delegating runs re-run as one continuous run: resets at each stored RunResumed, superseded answers skipped, the lost notice placed, children's spend charged",
-      "state": "queued",
+      "state": "active",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -12890,6 +12918,15 @@
       "task": "M64-replay-model",
       "human": "siva-rgb (owner)",
       "reason": "Owner approved 2026-12-11 after run 6: unit 39, regression 4708, docker 251 passed; review round 1 F1-F6 fixed; ex29/31/41 flake fixes per DECISION-85b81936; run 5 Docker failures were Wi-Fi drops",
+      "revision": null
+    },
+    {
+      "id": "177e9076-6fa9-4205-ab9d-d4529e4e286f",
+      "at": "2026-12-12T16:08:27.259Z",
+      "action": "approve",
+      "task": "M65-replay-tools",
+      "human": "siva-rgb (owner)",
+      "reason": "Owner reviewed M65: unit, regression and Docker gates pass; review round 1 ledger F1-F2, N1-N4 fixed or recorded (DECISION-48b15792), idempotency-key fix, two near-equivalent surviving mutants disclosed",
       "revision": null
     }
   ],

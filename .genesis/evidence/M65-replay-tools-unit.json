@@ -1,0 +1,22 @@
+{
+  "task": "M65-replay-tools",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_replay.py -q -p no:cacheprovider",
+  "started_at": "2026-12-12T07:44:53.998Z",
+  "observed_at": "2026-12-12T07:45:40.922Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": ".................................................................        [100%]\r\n65 passed, 1 deselected in 46.07s\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "47b2be815352a1d11fea5f4f98ad65510d803fd1",
+    "dirty": true
+  },
+  "source_hash": "af94e271f46c39651cfa926be819d6b0f8ca664f69d11d28aba14fbecaf618e8",
+  "environment": {
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "53b5f36c1dcd7906447db3c67966f7efecf31eb21e9d033e77e91a95d84cfa4a"
+}

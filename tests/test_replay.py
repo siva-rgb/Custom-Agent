@@ -1,4 +1,12 @@
-"""FR-212, FR-213, NFR-66, NFR-67 (M64): a recorded run re-run in memory -- its model side.
+"""FR-212, FR-213, NFR-66, NFR-67 (M64, M65): a recorded run re-run in memory -- its model side and
+its tool side.
+
+M65: each call goes through steps 1 to 5 as live and is compared with its stored stage, its call hash
+and its recorded decision. Calls refused at steps 1 to 3 or by a hook, approvals approved and
+rejected, a standing decision, a failed approval check and a run cancelled before a call needing
+approval was prepared re-run with no divergence, never waiting for a decision; a changed permission
+or hook diverges at the call's `stage`, a hook changing a call's arguments at its `call` hash, and a
+tool that needs approval where the record has no decision, or no longer needs it, at its `approval`.
 
 A run whose calls all ran is re-run with the run's own spec and config and ends as recorded, with no
 divergence; each change -- the instructions, a tool's schema, the `before_model` and `after_model`
@@ -30,6 +38,7 @@ from agentsdk.errors import ModelError, RunNotFound, RunNotReplayable, Workspace
 from agentsdk.events import EventType
 from agentsdk.hooks import HookAction, HookOutcome, RuntimeHook
 from agentsdk.model import ModelResponse, StopReason
+from agentsdk.permissions import AllowlistPermissionChecker
 from agentsdk.postgres import PostgresRunStore
 from agentsdk.primitives import Message, Role
 from agentsdk.rerun import refusal
@@ -412,6 +421,443 @@ async def test_a_cancelled_run_ends_as_recorded():
 
 
 # =================================================================================================
+# M65: the tool side -- each call's stage, its hash, and the decision it is served
+# =================================================================================================
+
+
+STRICT = {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}
+
+
+def _stages(run_id):
+    """Each stored result's (tool_call_id, stage), in order."""
+    with psycopg.connect(DSN) as conn:
+        rows = conn.execute("SELECT tool_results FROM messages WHERE run_id = %s AND role = 'tool'"
+                            " ORDER BY sequence_no", (run_id,)).fetchall()
+    return [(r["tool_call_id"], r.get("stage")) for (results,) in rows for r in results]
+
+
+class ToolHook(RuntimeHook):
+    """Counts each before_tool; `reject` names a tool it refuses, `modify` one whose arguments it changes."""
+
+    def __init__(self, reject=None, modify=None):
+        self.reject, self.modify, self.seen = reject, modify, []
+
+    def before_tool(self, tool_call):
+        self.seen.append(tool_call.id)
+        if tool_call.name == self.reject:
+            return HookOutcome(action=HookAction.REJECT, reason="not this one")
+        if tool_call.name == self.modify:
+            return HookOutcome(action=HookAction.MODIFY, replacement=dataclasses.replace(
+                tool_call, arguments={**tool_call.arguments, "x": "changed"}))
+        return HookOutcome()
+
+
+def _refusing_tools(ran):
+    return [plain("a", ran), plain("b", ran),
+            Tool(spec=ToolSpec(name="s", description="s", input_schema=STRICT), fn=lambda **_: ran.append("s"))]
+
+
+def _refusing_spec(allowed=("a", "s")):
+    return spec("a", "b", "s", permission_policy=AllowlistPermissionChecker(set(allowed)))
+
+
+@needs_db
+async def test_calls_refused_at_steps_1_to_3_and_by_a_hook_re_run_with_their_stages():
+    ran = []
+    tools = _refusing_tools(ran)
+    script = Counting([("nowhere", "c0")], [("s", "c1", {"n": "x"})], [("b", "c2")], [("a", "c3")], [("a", "c4")])
+    live, result = await recorded(tools, script, _refusing_spec(), hook=ToolHook(reject="a"))
+    await live.aclose()
+    assert result.status is RunStatus.COMPLETED and ran == []
+    assert [s for _, s in _stages(result.run_id)] == ["resolve", "validate", "permission", "hook", "hook"]
+    before = table_counts()
+    hook = ToolHook(reject="a")
+    again = await replayed(tools, script, _refusing_spec(), result.run_id, hook=hook)
+    assert table_counts() == before and ran == []
+    assert again.divergence is None and (again.status, again.output) == (RunStatus.COMPLETED, "done")
+    assert hook.seen == ["c3", "c4"], "steps 1 to 3 refused the first three before the hook"
+    served = [e.payload["error_type"] for e in again.events if e.event_type is EventType.TOOL_CALLED]
+    assert served == ["ToolNotFound", "ToolValidationError", "ToolPermissionDenied", "ToolPermissionDenied",
+                      "ToolPermissionDenied"]
+
+
+@needs_db
+@pytest.mark.parametrize("change, expected", [
+    ("permission allowed", (3, "stage")),
+    ("permission denied", (4, "stage")),
+    ("hook removed", (4, "stage")),
+])
+async def test_a_changed_permission_or_hook_diverges_at_the_calls_stage(change, expected):
+    ran = []
+    tools = _refusing_tools(ran)
+    script = Counting([("nowhere", "c0")], [("s", "c1", {"n": "x"})], [("b", "c2")], [("a", "c3")])
+    live, result = await recorded(tools, script, _refusing_spec(), hook=ToolHook(reject="a"))
+    await live.aclose()
+    agent, hook = _refusing_spec(), ToolHook(reject="a")
+    if change == "permission allowed":
+        agent = _refusing_spec(("a", "b", "s"))
+    elif change == "permission denied":
+        agent = _refusing_spec(("s",))
+    else:
+        hook = ToolHook()
+    again = await replayed(tools, script, agent, result.run_id, hook=hook)
+    assert ran == [], "a re-run ran a tool"
+    assert (again.divergence.turn, again.divergence.position, again.divergence.subject) == (*expected[:1], 0,
+                                                                                         expected[1])
+    assert (again.status, again.reason) == (RunStatus.FAILED, "diverged")
+
+
+@needs_db
+async def test_a_before_tool_hook_changing_a_calls_arguments_diverges_at_its_hash():
+    ran = []
+    tools = [plain("a", ran), plain("b", ran, concurrency_safe=True), plain("c", ran, concurrency_safe=True)]
+    script = Counting([("a", "c0")], [("b", "c1"), ("c", "c2")])
+    live, result = await recorded(tools, script, spec("a", "b", "c"))
+    await live.aclose()
+    assert sorted(ran) == ["a", "b", "c"]
+    again = await replayed(tools, script, spec("a", "b", "c"), result.run_id, hook=ToolHook(modify="c"))
+    assert len(ran) == 3
+    assert (again.divergence.turn, again.divergence.position, again.divergence.subject) == (2, 1, "call")
+
+
+async def _decided(live, handle, *answers):
+    """Decides the run's approvals as each is asked, in order: each answer `approve`, `sticky` or
+    `reject`; then the run's result."""
+    from tests.test_crash_recovery import APPROVER
+
+    answers = list(answers)
+    while answers:
+        views = await live.interruptions(TENANT, PROJECT, run_id=handle.run_id)
+        if not views:  # bounded by the caller's wait_for
+            await asyncio.sleep(0.05)
+            continue
+        answer = answers.pop(0)
+        item = views[0].interruption
+        if answer == "reject":
+            await handle.reject(item.interruption_id, principal=APPROVER, message="not now")
+        else:
+            await handle.approve(item.interruption_id, principal=APPROVER, sticky=answer == "sticky")
+    return await handle.result()
+
+
+def _asking(ran):
+    return Tool(spec=ToolSpec(name="ask", description="ask", input_schema=SCHEMA,
+                              approval_policy=ApprovalPolicy.REQUIRE_APPROVAL), fn=lambda **_: ran.append("ask"))
+
+
+@needs_db
+@pytest.mark.parametrize("answers, ran_live, stages", [
+    (("approve", "reject"), ["ask"], ["ran", "approval"]),
+    (("sticky",), ["ask", "ask"], ["ran", "ran"]),  # the second decided by the standing decision
+])
+async def test_approved_rejected_and_standing_decisions_are_served_never_waited_for(answers, ran_live, stages):
+    ran = []
+    tools = [_asking(ran)]
+    script = Counting([("ask", "c0")], [("ask", "c1")])
+    live = runner(tools, script)
+    handle = await live.start(spec("ask"), "go", config())
+    result = await asyncio.wait_for(_decided(live, handle, *answers), 60)
+    await live.aclose()
+    assert result.status is RunStatus.COMPLETED and ran == ran_live
+    assert [s for _, s in _stages(result.run_id)] == stages
+    before = table_counts()
+    again = await asyncio.wait_for(replayed(tools, script, spec("ask"), result.run_id), 30)
+    assert table_counts() == before and ran == ran_live
+    assert again.divergence is None and again.status is RunStatus.COMPLETED
+    assert not [e for e in again.events if e.event_type in (EventType.APPROVAL_REQUESTED, EventType.APPROVAL_DECIDED)]
+
+
+@needs_db
+@pytest.mark.parametrize("answers, expected", [
+    (("approve", "reject"), (1, 0, "approval")),  # it ran approved, and no longer needs approval
+    (("sticky",), (1, 0, "approval")),
+])
+async def test_a_tool_that_no_longer_needs_approval_diverges_at_its_approval(answers, expected):
+    ran = []
+    script = Counting([("ask", "c0")], [("ask", "c1")])
+    live = runner([_asking(ran)], script)
+    handle = await live.start(spec("ask"), "go", config())
+    result = await asyncio.wait_for(_decided(live, handle, *answers), 60)
+    await live.aclose()
+    auto = [plain("ask", ran)]
+    again = await replayed(auto, script, spec("ask"), result.run_id)
+    assert (again.divergence.turn, again.divergence.position, again.divergence.subject) == expected
+
+
+@needs_db
+async def test_a_call_that_now_needs_approval_with_no_recorded_decision_diverges_at_its_approval():
+    ran = []
+    script = Counting([("a", "c0")], [("a", "c1")])
+    live, result = await recorded([plain("a", ran)], script, spec("a"))
+    await live.aclose()
+    asked = [dataclasses.replace(plain("a", ran), needs_approval=lambda arguments: True)]
+    again = await asyncio.wait_for(replayed(asked, script, spec("a"), result.run_id), 30)
+    assert ran == ["a", "a"]
+    assert (again.divergence.turn, again.divergence.position, again.divergence.subject) == (1, 0, "approval")
+
+
+@needs_db
+async def test_a_rejected_call_whose_approval_check_now_raises_diverges_at_its_approval():
+    """Stored `approval` with its interruption: the call must still need approval. A check that
+    raises reaches the same stage, so only the decision's comparison finds it."""
+    ran = []
+    flagged = dataclasses.replace(plain("a", ran), needs_approval=lambda arguments: True)
+    script = Counting([("a", "c0")])
+    live = runner([flagged], script)
+    handle = await live.start(spec("a"), "go", config())
+    result = await asyncio.wait_for(_decided(live, handle, "reject"), 60)
+    await live.aclose()
+    assert _stages(result.run_id) == [("c0", "approval")] and ran == []
+    same = await replayed([flagged], script, spec("a"), result.run_id)
+    assert same.divergence is None and same.status is RunStatus.COMPLETED
+    again = await replayed([_checked(ran, name="a")], script, spec("a"), result.run_id)
+    assert (again.divergence.turn, again.divergence.position, again.divergence.subject) == (1, 0, "approval")
+
+
+@needs_db
+async def test_an_interrupted_call_whose_decision_was_never_recorded_diverges_at_its_approval():
+    """A call that needs approval and has no recorded decision -- a run stopped while it waited,
+    here its decision row removed -- is never waited for: it diverges."""
+    ran = []
+    flagged = dataclasses.replace(plain("a", ran), needs_approval=lambda arguments: True)
+    script = Counting([("a", "c0")])
+    live = runner([flagged], script)
+    handle = await live.start(spec("a"), "go", config())
+    result = await asyncio.wait_for(_decided(live, handle, "reject"), 60)
+    await live.aclose()
+    _alter("DELETE FROM interruption_decisions WHERE interruption_id IN"
+           " (SELECT interruption_id FROM interruptions WHERE run_id = %s)", result.run_id)
+    again = await asyncio.wait_for(replayed([flagged], script, spec("a"), result.run_id), 30)
+    assert (again.divergence.turn, again.divergence.position, again.divergence.subject) == (1, 0, "approval")
+
+
+@needs_db
+@pytest.mark.parametrize("answer", ["raises", "not a bool"])
+async def test_a_call_that_ran_whose_approval_check_now_fails_diverges_at_its_stage(answer):
+    """M65 r1 F1: a stored `ran` call must pass steps 1 to 5; a check that now raises, or answers
+    other than True or False, fails it at step 4."""
+    ran = []
+    script = Counting([("a", "c0")])
+    live, result = await recorded([plain("a", ran)], script, spec("a"))
+    await live.aclose()
+    failing = (_checked(ran, name="a") if answer == "raises"
+               else dataclasses.replace(plain("a", ran), needs_approval=lambda arguments: "yes"))
+    again = await replayed([failing], script, spec("a"), result.run_id)
+    assert ran == ["a"]
+    assert (again.divergence.turn, again.divergence.position, again.divergence.subject) == (1, 0, "stage")
+
+
+@needs_db
+async def test_a_call_that_ran_with_a_decision_other_than_approve_diverges_at_its_approval():
+    ran = []
+    script = Counting([("ask", "c0")])
+    live = runner([_asking(ran)], script)
+    handle = await live.start(spec("ask"), "go", config())
+    result = await asyncio.wait_for(_decided(live, handle, "approve"), 60)
+    await live.aclose()
+    same = await replayed([_asking(ran)], script, spec("ask"), result.run_id)
+    assert same.divergence is None
+    _alter("UPDATE interruption_decisions SET decision = 'reject' WHERE interruption_id IN"
+           " (SELECT interruption_id FROM interruptions WHERE run_id = %s)", result.run_id)
+    again = await replayed([_asking(ran)], script, spec("ask"), result.run_id)
+    assert (again.divergence.turn, again.divergence.position, again.divergence.subject) == (1, 0, "approval")
+
+
+class OneCall(RuntimeHook):
+    """Changes the arguments of the calls whose ids it names."""
+
+    def __init__(self, *ids):
+        self.ids = ids
+
+    def before_tool(self, tool_call):
+        if tool_call.id in self.ids:
+            return HookOutcome(action=HookAction.MODIFY, replacement=dataclasses.replace(
+                tool_call, arguments={**tool_call.arguments, "x": "changed"}))
+        return HookOutcome()
+
+
+@needs_db
+async def test_the_hash_of_an_approved_and_a_rejected_call_is_their_post_hook_approved_copys():
+    """The approved call is hashed as the hook left it (the approval's copy), and a rejected call's
+    stored `approval` hash is compared too. `describe` never runs at a re-run (P6-D35)."""
+    ran, described = [], []
+
+    async def describe(arguments):
+        described.append(arguments)
+        return {"summary": "a call"}
+
+    flagged = dataclasses.replace(plain("a", ran), needs_approval=lambda arguments: True, describe=describe)
+    script = Counting([("a", "c0")], [("a", "c1")])
+    live = runner([flagged], script, hook=OneCall("c0", "c1"))
+    handle = await live.start(spec("a"), "go", config())
+    result = await asyncio.wait_for(_decided(live, handle, "approve", "reject"), 60)
+    await live.aclose()
+    assert [s for _, s in _stages(result.run_id)] == ["ran", "approval"] and len(described) == 2
+    same = await replayed([flagged], script, spec("a"), result.run_id, hook=OneCall("c0", "c1"))
+    assert same.divergence is None and len(described) == 2, "describe ran at a re-run"
+    first = await replayed([flagged], script, spec("a"), result.run_id, hook=OneCall("c1"))
+    assert (first.divergence.turn, first.divergence.position, first.divergence.subject) == (1, 0, "call")
+    second = await replayed([flagged], script, spec("a"), result.run_id, hook=OneCall("c0"))
+    assert (second.divergence.turn, second.divergence.position, second.divergence.subject) == (2, 0, "call")
+
+
+def _unbindable(ran):
+    """A tool whose signature refuses the call's arguments: it passes steps 1 to 5 and never begins
+    (FR-211 `ready`)."""
+    def fn(x):
+        ran.append("u")
+    return Tool(spec=ToolSpec(name="u", description="u", input_schema=SCHEMA), fn=fn)
+
+
+@needs_db
+@pytest.mark.parametrize("change, expected", [
+    (None, None),
+    ("hook", (1, 0, "call")),
+    ("permission", (1, 0, "stage")),
+])
+async def test_a_call_stored_ready_is_judged_as_one_that_ran(change, expected):
+    ran = []
+    script = Counting([("u", "c0", {"y": "1"})])
+    live, result = await recorded([_unbindable(ran)], script, spec("u"))
+    await live.aclose()
+    assert _stages(result.run_id) == [("c0", "ready")] and ran == []
+    kwargs, agent = {}, spec("u")
+    if change == "hook":
+        kwargs["hook"] = OneCall("c0")
+    elif change == "permission":
+        agent = spec("u", permission_policy=AllowlistPermissionChecker(set()))
+    again = await replayed([_unbindable(ran)], script, agent, result.run_id, **kwargs)
+    found = None if again.divergence is None else (again.divergence.turn, again.divergence.position,
+                                                   again.divergence.subject)
+    assert found == expected and ran == []
+
+
+@needs_db
+async def test_a_call_stored_ready_after_its_approval_is_served_its_decision():
+    """Approved, then refused by its tool's signature: stored `ready`, re-run awaiting its decision and
+    served the recorded approve, as a stored `ran` is."""
+    ran = []
+    flagged = dataclasses.replace(_unbindable(ran), needs_approval=lambda arguments: True)
+    script = Counting([("u", "c0", {"y": "1"})])
+    live = runner([flagged], script)
+    handle = await live.start(spec("u"), "go", config())
+    result = await asyncio.wait_for(_decided(live, handle, "approve"), 60)
+    await live.aclose()
+    assert _stages(result.run_id) == [("c0", "ready")] and ran == []
+    again = await replayed([flagged], script, spec("u"), result.run_id)
+    assert again.divergence is None and again.status is RunStatus.COMPLETED
+
+
+@needs_db
+@pytest.mark.parametrize("stage", ["unknown", "lost"])
+async def test_a_call_that_may_have_run_or_was_lost_is_not_judged(stage):
+    """Its stored stage set as a recovery records it (M66 records such runs): no step runs for it,
+    so a hook that would now refuse it changes nothing."""
+    ran = []
+    script = Counting([("a", "c0")])
+    live, result = await recorded([plain("a", ran)], script, spec("a"))
+    await live.aclose()
+    _alter("UPDATE messages SET tool_results = jsonb_set(tool_results, '{0,stage}', to_jsonb(%s::text))"
+           " WHERE run_id = %s AND role = 'tool'", stage, result.run_id)
+    hook = ToolHook(reject="a")
+    again = await replayed([plain("a", ran)], script, spec("a"), result.run_id, hook=hook)
+    assert again.divergence is None and again.status is RunStatus.COMPLETED and hook.seen == []
+
+
+class Keys(RuntimeHook):
+    """Records each call's idempotency key as its before_tool sees it (FR-203)."""
+
+    def __init__(self):
+        self.keys = []
+
+    def before_tool(self, tool_call):
+        from agentsdk.executor import CALL_KEY
+
+        self.keys.append(CALL_KEY.get())
+        return HookOutcome()
+
+
+@needs_db
+async def test_steps_1_to_5_see_each_calls_idempotency_key_as_live():
+    ran = []
+    script = Counting([("a", "c0"), ("b", "c1")], [("a", "c2")])
+    tools = [plain("a", ran), _b()]
+    live_keys = Keys()
+    live, result = await recorded(tools, script, spec("a", "b"), hook=live_keys)
+    await live.aclose()
+    again_keys = Keys()
+    again = await replayed(tools, script, spec("a", "b"), result.run_id, hook=again_keys)
+    assert again.divergence is None
+    assert again_keys.keys == live_keys.keys and None not in live_keys.keys and len(set(live_keys.keys)) == 3
+
+
+def test_a_calls_decision_is_its_last_tool_approval_interruption():
+    """`_asked`: the last `tool_approval` interruption placed on the call; an input request is not one."""
+    from agentsdk.rerun import _asked
+
+    def entry(kind, decision):
+        return {"interruption": {"kind": kind}, "decision": {"decision": decision}}
+
+    first, last, asked = entry("tool_approval", "reject"), entry("tool_approval", "approve"), \
+        entry("additional_user_input", "accept")
+    assert _asked(SimpleNamespace(interruptions=[first, last])) is last
+    assert _asked(SimpleNamespace(interruptions=[first, asked])) is first
+    assert _asked(SimpleNamespace(interruptions=[asked])) is None
+    assert _asked(SimpleNamespace(interruptions=[])) is None
+
+
+def _checked(ran, raises=True, name="chk"):
+    def needs(arguments):
+        if raises:
+            raise RuntimeError("the policy service is down")
+        return False
+    return Tool(spec=ToolSpec(name=name, description=name, input_schema=SCHEMA), fn=lambda **_: ran.append(name),
+                needs_approval=needs)
+
+
+@needs_db
+async def test_a_failed_approval_check_is_served_its_stored_result_and_a_check_that_passes_diverges():
+    ran = []
+    script = Counting([("chk", "c0")])
+    live, result = await recorded([_checked(ran)], script, spec("chk"))
+    await live.aclose()
+    assert result.status is RunStatus.COMPLETED and ran == []
+    assert _stages(result.run_id) == [("c0", "approval")]
+    same = await replayed([_checked(ran)], script, spec("chk"), result.run_id)
+    assert same.divergence is None and same.status is RunStatus.COMPLETED
+    passing = await replayed([_checked(ran, raises=False)], script, spec("chk"), result.run_id)
+    assert ran == []
+    assert (passing.divergence.turn, passing.divergence.position, passing.divergence.subject) == (1, 0, "stage")
+
+
+@needs_db
+async def test_a_run_cancelled_before_a_later_call_needing_approval_was_prepared_ends_as_recorded():
+    entered = asyncio.Event()
+
+    async def hold(**_):
+        entered.set()
+        await asyncio.sleep(3600)
+
+    ran = []
+    tools = [Tool(spec=ToolSpec(name="hold", description="hold", input_schema=SCHEMA), fn=hold), _asking(ran)]
+    script = Counting([("hold", "c0"), ("ask", "c1")])
+    hook = ToolHook()
+    live = runner(tools, script, hook=hook)
+    handle = await live.start(spec("hold", "ask"), "go", config())
+    await asyncio.wait_for(entered.wait(), 30)
+    handle.cancel("stop")
+    result = await handle.result()
+    await live.aclose()
+    assert result.status is RunStatus.CANCELLED and hook.seen == ["c0"], "the later call was never prepared"
+    assert [s for _, s in _stages(result.run_id)][1] == "cancelled"
+    seen = ToolHook()
+    again = await asyncio.wait_for(replayed(tools, script, spec("hold", "ask"), result.run_id, hook=seen), 30)
+    assert again.divergence is None and (again.status, again.reason) == (RunStatus.CANCELLED, result.error)
+    assert "c1" not in seen.seen, "no step of a call that never began is run"
+    assert ran == []
+
+
+# =================================================================================================
 # A workspace run, and a budget stop that depends on a workspace command's cost
 # =================================================================================================
 
@@ -644,8 +1090,8 @@ async def test_a_re_run_asks_its_store_for_nothing_but_the_read():
 # =================================================================================================
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "scripts" / "52_replay.py"
-# 7 runs re-run unchanged, 7 changes, the control, 9 refusals, the counts, the row counts, the removal.
-EXAMPLE_CHECKS = 27
+# 12 runs re-run unchanged, 11 changes, the control, 9 refusals, the counts, the row counts, the removal.
+EXAMPLE_CHECKS = 36
 
 
 def _example(*args, env_extra=None, timeout=1800):

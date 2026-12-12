@@ -1,13 +1,15 @@
-"""FR-212 (M64): a recorded run re-run in memory, strictly (P6-D33).
+"""FR-212 (M64, M65): a recorded run re-run in memory, strictly (P6-D33).
 
 `Runner.replay(run_id, spec, config)` drives the agent loop again with the caller's spec and config.
 Every model call is served the run's recorded answer, after its purpose and its request's hash are
 compared with the record, and the `after_model` hook's result is compared with the stored assistant
-message. Every tool call goes through steps 1 to 5 as live and is served its stored result; no tool
-runs. Budgets are charged as the record charged them. The first difference ends the re-run with a
-`Divergence` naming the turn, the call's position if any, and the subject. Nothing is written to any
-store, no telemetry is exported, and no model, tool, MCP server, workspace provider or child run is
-called (NFR-66). M65 compares the tool side -- each call's stage and hash, and the decisions served.
+message. Every tool call goes through steps 1 to 5 as live (P6-D35): how far it gets is compared with
+its stored stage, its post-hook call's hash with the stored one, and whether it needs approval with
+its recorded decision, which is served and never waited for. Its stored result always enters history,
+and no tool runs. Budgets are charged as the record charged them. The first difference ends the
+re-run with a `Divergence` naming the turn, the call's position if any, and the subject. Nothing is
+written to any store, no telemetry is exported, and no model, tool, MCP server, workspace provider or
+child run is called (NFR-66).
 
 Each message the re-run holds is as the store returns it: the stored assistant message stands in for
 the hook's once the two compare equal, and the stored results enter history, so hashes are like for
@@ -27,11 +29,11 @@ from typing import Any
 from .budget import BUDGET_EXCEEDED, SINGLE_RUN
 from .errors import RunNotFound, RunNotReplayable, WorkspaceUnavailable, describe_exception
 from .events import EventType, RunEvent
-from .executor import ToolExecutor
+from .executor import PreparedCall, ToolExecutor
 from .hooks import HookAction, RuntimeHook
 from .loop import AgentLoop, _stop
 from .model import ModelRequest, ModelResponse, Usage
-from .outcomes import Completed
+from .outcomes import ApprovalRequired, Completed
 from .primitives import Message, Role, ToolResult
 from .replay import RunRecord, Turn, build
 
@@ -40,12 +42,15 @@ from .replay import RunRecord, Turn, build
 _LOOP_REASONS = {"max_tokens", "content_filter", BUDGET_EXCEEDED, "output_contract_violation"}
 _TERMINAL = {"RunCompleted", "RunFailed", "RunCancelled"}
 _STATUS_OF = {"RunCompleted": "completed", "RunFailed": "failed", "RunCancelled": "cancelled"}
+# FR-212: stored stages whose call may have run or never began: nothing of steps 1 to 5 is compared.
+_UNJUDGED = frozenset({"cancelled", "unknown", "lost"})
 
 
 @dataclass(frozen=True)
 class Divergence:
     """FR-212: where a re-run first differed from its record -- the turn, the call's position if
-    any, and the subject: `purpose`, `request`, `message`, `model call` or `end`."""
+    any, and the subject: `purpose`, `request`, `message`, `model call`, a call's `stage`, `call`
+    (its hash) or `approval`, or `end`."""
 
     turn: int
     position: int | None
@@ -120,6 +125,13 @@ def _recorded(record: RunRecord) -> bool:
 
 def _terminal(record: RunRecord) -> dict[str, Any] | None:
     return next((e for e in reversed(record.events) if e["event_type"] in _TERMINAL), None)
+
+
+def _asked(record: Any) -> dict[str, Any] | None:
+    """A call's last approval interruption with its decision, standing ones included, or None (FR-212).
+    `build` places each by its message_seq and position (FR-211)."""
+    asked = [e for e in record.interruptions if (e.get("interruption") or {}).get("kind") == "tool_approval"]
+    return asked[-1] if asked else None
 
 
 def _message(row: dict[str, Any]) -> Message:
@@ -208,6 +220,45 @@ class _Record:
             conn.execute("SET TRANSACTION READ ONLY")
             return request_hash(request, _normaliser(conn))
 
+    async def compare_call(self, found: Any, record: Any, index: int) -> None:
+        """FR-212: how far a call got against its stored stage, then its post-hook call's hash, then
+        the decision it needs against the recorded one. Each first difference diverges at `stage`,
+        `call` or `approval`, naming the call's position."""
+        stage = record.result["stage"]
+        if isinstance(found, ApprovalRequired):
+            reached, call, needs = "approval", found.prepared.state.call, True
+        elif isinstance(found, PreparedCall):
+            reached, call, needs = "ready", found.state.call, False
+        else:  # a refusal at steps 1 to 5, or an approval check that raised (stage `approval`)
+            reached, call, needs = found.stage, found.call, False
+        # A stored `ran` or `ready` call must pass steps 1 to 5: ready, or awaiting a decision. An
+        # approval check that now raises is a failure at step 4, not a pass (M65 r1 F1).
+        passed = isinstance(found, (PreparedCall, ApprovalRequired))
+        if not passed if stage in ("ran", "ready") else reached != stage:
+            raise self.diverge("stage", index)
+        stored_hash = record.result.get("call_hash")
+        if stage in ("approval", "ready", "ran") and stored_hash is not None \
+                and await asyncio.to_thread(self._call_hashed, call) != stored_hash:
+            raise self.diverge("call", index)
+        asked = _asked(record)  # the call's interruption, found by message_seq and position
+        decided = None if asked is None else (asked.get("decision") or {}).get("decision")
+        if stage in ("ran", "ready"):
+            # Passed: approved if it needs approval, and asked nothing if it does not.
+            if needs != (asked is not None) or (needs and decided != "approve"):
+                raise self.diverge("approval", index)
+        elif stage == "approval" and asked is not None and (not needs or decided is None):
+            # Interrupted: it still needs approval, and its decision is served. With no interruption
+            # (a failed check or pause write) its stored result is served without one.
+            raise self.diverge("approval", index)
+
+    def _call_hashed(self, call: Any) -> str | None:
+        from .postgres import _checkout, _normaliser
+        from .recording import call_hash
+
+        with _checkout(self._dsn) as conn, conn.transaction():
+            conn.execute("SET TRANSACTION READ ONLY")
+            return call_hash(call, _normaliser(conn))
+
     def same_message(self, found: Message, stored: dict[str, Any]) -> bool:
         """The hook's message and the stored one, as the store would hold each (FR-212)."""
         from .postgres import _calls_json, _checkout, _normaliser, _result_to_json
@@ -255,14 +306,18 @@ class _Sessions:
     def __init__(self, served: _Record) -> None:
         self._served, self._messages, self._lock = served, [], threading.Lock()
 
-    def append(self, run_id: str, message: Message, **_: Any) -> None:
+    def append(self, run_id: str, message: Message, **_: Any) -> int | None:
+        """Returns an assistant message's stored `sequence_no`, as the Postgres store does, so each call
+        of its turn has the idempotency key it had live (FR-203)."""
+        number = None
         if message.role is Role.ASSISTANT:
             stored = self._served.current.message if self._served.current is not None else None
             if stored is None or not self._served.same_message(message, stored):
                 raise self._served.diverge("message")
-            message = _message(stored)
+            message, number = _message(stored), stored["sequence_no"]
         with self._lock:
             self._messages.append(message)
+        return number
 
     def history(self, run_id: str) -> list[Message]:
         with self._lock:
@@ -271,8 +326,8 @@ class _Sessions:
 
 class _ReplayLoop(AgentLoop):
     """The agent loop with its tool side served from the record (P6-D35): steps 1 to 5 run as
-    live, and each call is given its stored result and its recorded ToolCalled, charged its
-    recorded workspace commands' costs. No step 6 runs."""
+    live and are compared, and each call is given its stored result and its recorded ToolCalled,
+    charged its recorded workspace commands' costs. No approval is waited for and no step 6 runs."""
 
     def __init__(self, *, served: _Record, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -291,14 +346,18 @@ class _ReplayLoop(AgentLoop):
         outcomes = []
         for index, call in enumerate(tool_calls):
             self._control.checkpoint()
-            with self._keyed(index):
-                await self._executor.prepare(call, principal_context)  # M65 compares how far it got
             record = turn.calls[index] if index < len(turn.calls) else None
             if record is None or record.result is None:
-                # The record stops inside this turn (M65 re-runs a call with no result).
+                # The record stops inside this turn: an end not decided by the loop is as recorded.
                 if not served.loop_decided:
                     raise _RecordEnded()
                 raise served.diverge("end", index)
+            if record.result.get("stage") not in _UNJUDGED:
+                # Steps 1 to 5 as live (P6-D35); a call that may have run, or never began, is not judged
+                # and its steps are not run, so no hook sees a call its live run never prepared.
+                with self._keyed(index):
+                    found = await self._executor.prepare(call, principal_context)
+                await served.compare_call(found, record, index)
             result = _result(record.result)
             ended = record.tool_called[-1]["payload"] if record.tool_called else {
                 "tool_call_id": call.id, "name": call.name, "is_error": result.is_error}

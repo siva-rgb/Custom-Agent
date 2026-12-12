@@ -3,24 +3,28 @@
 On PostgreSQL `Runner.replay(run_id, spec, config)` drives a recorded run's agent loop again with the
 caller's spec and config (FR-212). Each model call is served the run's recorded answer once its
 purpose and its request's hash match the record, and the `after_model` hook's result is compared with
-the stored assistant message; each tool call goes through steps 1 to 5 as live and is served its
-stored result, so no tool runs; budgets are charged as the record charged them. The first difference
-ends the re-run with a divergence naming the turn and the subject. A re-run writes to no store,
-exports no telemetry, and calls no model, tool, MCP server, workspace provider or child run (NFR-66).
+the stored assistant message. Each tool call goes through steps 1 to 5 as live: how far it gets is
+compared with its stored stage, its call's hash with the stored one, and whether it needs approval
+with the recorded decision, which is served and never waited for; its stored result is served, so no
+tool runs. Budgets are charged as the record charged them. The first difference ends the re-run with
+a divergence naming the turn and the subject. A re-run writes to no store, exports no telemetry, and
+calls no model, tool, MCP server, workspace provider or child run (NFR-66).
 
-The example records runs whose calls all ran -- a plain run, tool turns with a parallel batch, a run
-stopped by its model calls' cost, a run failed by a model error, a cancelled run, a workspace run and
-a run stopped by a workspace command's cost -- and re-runs each with its own spec and config,
-expecting no divergence and the recorded end. It then re-runs with one change at a time -- the
-instructions, a tool's schema, the `before_model` and `after_model` hooks, the budget lowered and
-raised -- and expects the divergence at the turn and subject the change first reaches. Every re-run
+The example records a plain run, tool turns with a parallel batch, a run stopped by its model calls'
+cost, a run failed by a model error, a cancelled run, calls refused at steps 1, 2 and 3, an approval
+approved and one rejected, a standing decision, a failed approval check, a run cancelled with a later
+call needing approval unprepared, a workspace run and a run stopped by a workspace command's cost --
+and re-runs each with its own spec and config, expecting no divergence and the recorded end. It then
+re-runs with one change at a time -- the instructions, a tool's schema, the `before_model`,
+`after_model` and `before_tool` hooks, a permission each way, a tool's `needs_approval`, the budget
+lowered and raised -- and expects the divergence at the turn and subject the change first reaches. Every re-run
 stands behind a model client, tools, an MCP server, a workspace provider, a child-run driver and a
 telemetry exporter that count their uses, and a store that refuses every call and counts each
 refused attempt; each count is zero after every re-run, and a control run drives one live run through
 the same stand-ins and shows each count rise. Every table's rows are counted around every re-run.
 Each refusal -- another tenancy's run, a run still running, a child, a plan run, a run given a
 caller's lease, an MCP run, a run not recorded, and the caller's own lease and MCP server -- is made
-before anything runs. The re-run's tool side (stages, call hashes, decisions) is M65's.
+before anything runs.
 
 Run it
   python scripts/52_replay.py --postgres            # PostgreSQL (DATABASE_URL); scripted models, FakeProvider
@@ -52,6 +56,7 @@ from agentsdk.budget import BudgetGovernor, BudgetPolicy  # noqa: E402
 from agentsdk.errors import ModelError, RunNotFound, RunNotReplayable  # noqa: E402
 from agentsdk.hooks import HookAction, HookOutcome, RuntimeHook  # noqa: E402
 from agentsdk.model import ModelResponse  # noqa: E402
+from agentsdk.permissions import AllowlistPermissionChecker  # noqa: E402
 from agentsdk.postgres import PostgresRunStore  # noqa: E402
 from agentsdk.primitives import Role  # noqa: E402
 from agentsdk.tools import ApprovalPolicy, Tool, ToolSpec  # noqa: E402
@@ -82,9 +87,16 @@ EX49.PLANS.update({
     "ex52-work": [[call("run_command", argv=BURN)], [call("run_command", argv=BURN)]],
     "ex52-control": [[call(f"{EX49.SERVER}__stamp"), call("quick_a")], [call("run_command", argv=BURN)],
                      [call("delegate_task", objective="child49: answer ok", files=[])]],
+    # M65: a call refused at each of steps 1 to 3, approvals, a failed check, a cancel before an approval.
+    "ex52-refused": [[call("nowhere")], [call("strict", n="x")], [call("once")]],
+    "ex52-approvals": [[call("ask")], [call("ask")]],
+    "ex52-check": [[call("checked")]],
+    "ex52-held-ask": [[call("hold"), call("ask")]],
 })
 STAND_INS = ("model client", "tool", "MCP server", "workspace provider", "child-run driver", "telemetry exporter",
              "store")
+OWN_TOOLS = EX49.TOOLS + ("hold", "strict", "checked")
+STRICT = {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}
 
 
 # --- the stand-ins: each counts its uses ---------------------------------------------------------------
@@ -98,7 +110,7 @@ class Counts:
 
     def snapshot(self) -> dict[str, int]:
         calls = EX49._calls(self.log)
-        return {"model client": self.model, "tool": sum(1 for c in calls if c.get("tool") in EX49.TOOLS + ("hold",)),
+        return {"model client": self.model, "tool": sum(1 for c in calls if c.get("tool") in OWN_TOOLS),
                 "MCP server": sum(1 for c in calls if c.get("tool") == f"{EX49.SERVER}__stamp"),
                 "workspace provider": self.provider, "child-run driver": self.children,
                 "telemetry exporter": len(self.spans.get_finished_spans()), "store": self.store}
@@ -193,22 +205,39 @@ async def _hold():
     return "held"
 
 
-def tools(described=None) -> list[Tool]:
-    """Example 49's tools and a tool that holds until cancelled; `described` gives `once` a new
-    description, a changed schema."""
-    found = [*EX49.tools(), Tool(spec=ToolSpec(name="hold", description="hold", input_schema=EX49.SCHEMA), fn=_hold)]
+def _logged(name):
+    async def fn(**_):
+        EX49._log({"tool": name})
+        return f"{name} ran"
+    return fn
+
+
+def _check_down(arguments):
+    raise RuntimeError("the approval policy service is down")
+
+
+def tools(described=None, needs=None) -> list[Tool]:
+    """Example 49's tools, a tool that holds until cancelled, one whose schema wants an integer, and one
+    whose approval check raises; `described` gives `once` a new description, a changed schema, and
+    `needs` makes the tool it names need approval."""
+    found = [*EX49.tools(), Tool(spec=ToolSpec(name="hold", description="hold", input_schema=EX49.SCHEMA), fn=_hold),
+             Tool(spec=ToolSpec(name="strict", description="strict", input_schema=STRICT), fn=_logged("strict")),
+             Tool(spec=ToolSpec(name="checked", description="checked", input_schema=EX49.SCHEMA), fn=_logged("checked"),
+                  needs_approval=_check_down)]
     if described is not None:
         found = [replace(t, spec=replace(t.spec, description=described)) if t.spec.name == "once" else t for t in found]
+    if needs is not None:
+        found = [replace(t, needs_approval=lambda arguments: True) if t.spec.name == needs else t for t in found]
     return found
 
 
-def runner(dsn, docker, log, *, hook=None, described=None, shared=None) -> Runner:
+def runner(dsn, docker, log, *, hook=None, described=None, needs=None, shared=None) -> Runner:
     """A Runner behind every stand-in: the counted model, tools, example 49's MCP server, the counted
     provider and the counted store."""
     persistence = Stored(dsn=dsn, runs=Store(dsn), _sessions=Persistence.postgres(dsn, create_schema=False)._sessions)
-    return Runner({"m": Model()}, tools=tools(described), hook=hook or EX49.Hooks(), model_registry=EX49.registry(),
-                  workspace_provider=shared, mcp_servers=[EX49.server(log)], persistence=persistence,
-                  lease_seconds=EX49.LEASE)
+    return Runner({"m": Model()}, tools=tools(described, needs), hook=hook or EX49.Hooks(),
+                  model_registry=EX49.registry(), workspace_provider=shared, mcp_servers=[EX49.server(log)],
+                  persistence=persistence, lease_seconds=EX49.LEASE)
 
 
 def spec_of(*profile, instructions="act", **fields) -> AgentSpec:
@@ -231,8 +260,8 @@ def cfg(tenant, **fields) -> RunConfig:
 
 
 class Changed(RuntimeHook):
-    """A hook changing one thing from turn `at` on: the request (`before_model`) or the answer
-    (`after_model`)."""
+    """A hook changing one thing from turn `at` on: the request (`before_model`), the answer
+    (`after_model`), or the arguments of a call of `once` (`before_tool`)."""
 
     def __init__(self, what: str, at: int) -> None:
         self.what, self.at, self.turn = what, at, 0
@@ -253,7 +282,33 @@ class Changed(RuntimeHook):
         return HookOutcome()
 
     def before_tool(self, call_):
-        return self.inner.before_tool(call_)
+        outcome = self.inner.before_tool(call_)
+        if self.what == "before_tool" and call_.name == "once":
+            return HookOutcome(action=HookAction.MODIFY, replacement=replace(
+                call_, arguments={**call_.arguments, "note": "changed"}))
+        return outcome
+
+
+async def _decide(live, handle, tenant, *answers):
+    """Decides the run's approvals as each is asked, in order -- `approve`, `sticky` (a standing
+    decision) or `reject` -- then returns its result."""
+    answers = list(answers)
+    while answers:
+        views = await live.interruptions(tenant, PROJECT, run_id=handle.run_id)
+        if not views:
+            await asyncio.sleep(0.05)
+            continue
+        answer, item = answers.pop(0), views[0].interruption
+        if answer == "reject":
+            await handle.reject(item.interruption_id, principal=EX49.APPROVER, message="not this one")
+        else:
+            await handle.approve(item.interruption_id, principal=EX49.APPROVER, sticky=answer == "sticky")
+    return await handle.result()
+
+
+def _errors(result) -> list:
+    """Each ToolCalled's error type, None for a call that succeeded."""
+    return [e.payload.get("error_type") for e in result.events if e.event_type.value == "ToolCalled"]
 
 
 # --- the re-runs -------------------------------------------------------------------------------------
@@ -288,7 +343,7 @@ def _end(result) -> str:
 
 
 async def recorded_runs(docker, tenant, live, again, replays):
-    """Records each run whose calls all ran; returns [(kind, run_id, spec, config, witness)], the
+    """Records each kind of run; returns [(kind, run_id, spec, config, witness)], the
     refusal of a run still running, and one model call's cost."""
     runs, early = [], {}
 
@@ -324,6 +379,46 @@ async def recorded_runs(docker, tenant, live, again, replays):
     done = await handle.result()
     add("a cancelled run", done, spec_of("hold"), cfg(tenant),
         (done.status is RunStatus.CANCELLED, done.status.value))
+
+    # M65: a call refused at step 1 (no such tool), step 2 (its arguments) and step 3 (its permission).
+    guarded = spec_of("strict", "once", permission_policy=AllowlistPermissionChecker({"strict"}))
+    done = await live.run(guarded, task("ex52-refused"), cfg(tenant))
+    errors = _errors(done)
+    add("calls refused at steps 1, 2 and 3", done, guarded, cfg(tenant),
+        (done.status is RunStatus.COMPLETED
+         and errors == ["ToolNotFound", "ToolValidationError", "ToolPermissionDenied"], f"{errors}"))
+
+    # Each decision's source, as its ApprovalDecided records it: the second call of the standing run is
+    # decided by the standing decision, never by a person.
+    for kind, answers, expected, sources in (
+            ("an approval approved and one rejected", ("approve", "reject"), [None, "ToolApprovalRejected"],
+             ["principal", "principal"]),
+            ("a standing decision", ("sticky",), [None, None], ["principal", "standing"])):
+        handle = await live.start(spec_of("ask"), task("ex52-approvals"), cfg(tenant))
+        done = await asyncio.wait_for(_decide(live, handle, tenant, *answers), 120)
+        errors = _errors(done)
+        decided = [e.payload.get("source") for e in done.events if e.event_type.value == "ApprovalDecided"]
+        add(kind, done, spec_of("ask"), cfg(tenant),
+            (done.status is RunStatus.COMPLETED and errors == expected and decided == sources,
+             f"{errors}, decided by {decided}"))
+
+    done = await live.run(spec_of("checked"), task("ex52-check"), cfg(tenant))
+    errors = _errors(done)
+    add("a failed approval check", done, spec_of("checked"), cfg(tenant),
+        (done.status is RunStatus.COMPLETED and errors == ["ToolApprovalCheckFailed"], f"{errors}"))
+
+    # Unprepared: example 49's hook logs each before_tool, and it never sees `ask`.
+    hooked_ask = sum(1 for c in EX49._calls(COUNTS.log) if c.get("hook") == "ask")
+    EX51.HELD["entered"] = asyncio.Event()
+    handle = await live.start(spec_of("hold", "ask"), task("ex52-held-ask"), cfg(tenant))
+    await asyncio.wait_for(EX51.HELD["entered"].wait(), 30)
+    handle.cancel("ex52 cancelled before the approval")
+    done = await handle.result()
+    errors = _errors(done)
+    hooked_ask = sum(1 for c in EX49._calls(COUNTS.log) if c.get("hook") == "ask") - hooked_ask
+    add("a run cancelled with a later call needing approval unprepared", done, spec_of("hold", "ask"), cfg(tenant),
+        (done.status is RunStatus.CANCELLED and errors == ["ToolCancelled", "ToolCancelled"] and hooked_ask == 0,
+         f"{errors}; before_tool saw `ask` {hooked_ask} times"))
 
     done = await live.run(working(docker), task("ex52-work"), cfg(tenant))
     add("a workspace run", done, working(docker), cfg(tenant),
@@ -484,6 +579,17 @@ def _changes(docker, tenant, call_cost, dsn, log, shared):
          "a run stopped by its model calls' cost", budget(Decimal("10")), (4, "model call")),
         ("a budget raised over a workspace command's cost asks for a call the record does not have",
          "a run stopped by a workspace command's cost", budget(Decimal("100000")), (2, "model call")),
+        # M65: the tool side.
+        ("a before_tool hook changing turn 2's call diverges at its hash", "tool turns with a parallel batch",
+         hooked("before_tool", 2), (2, "call")),
+        ("a permission denying a call that ran diverges at its stage", "tool turns with a parallel batch",
+         lambda spec, config: (SHARED["again"], replace(spec, permission_policy=AllowlistPermissionChecker(
+             {"quick_a", "quick_b", "slow"})), config), (2, "stage")),
+        ("a permission allowing a refused call diverges at its stage", "calls refused at steps 1, 2 and 3",
+         lambda spec, config: (SHARED["again"], replace(spec, permission_policy=None), config), (3, "stage")),
+        ("a tool that now needs approval, with no decision recorded, diverges at its approval",
+         "tool turns with a parallel batch",
+         lambda spec, config: (runner(dsn, docker, log, needs="once", shared=shared), spec, config), (2, "approval")),
     ]
 
 

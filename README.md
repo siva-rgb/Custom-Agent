@@ -680,16 +680,20 @@ print(replayed.status, replayed.divergence)  # None when every turn matched
 The run's own loop drives again with the spec and config you pass, but every
 model answer comes from the record. Before an answer is served, the request the
 loop built is hashed and compared with the recorded hash, and your
-`after_model` hook's result is compared with the stored message. Each tool call
-goes through its checks as live and gets its stored result; the tool never
-runs. Budgets are charged from the recorded costs, so a run stopped by its
-budget stops in the same place. The first difference ends the re-run with a
-`Divergence` naming the turn and what differed (`request`, `message`,
-`model call` or `end`). A re-run writes nothing, exports no telemetry, and
-calls no model, tool, MCP server, workspace or child run. It refuses, before
-anything runs, a run that is still going, a child, a plan run, an MCP run, and
-a run recorded before M63. [`52_replay.py`](scripts/52_replay.py) shows each
-case; M65 adds the tool side (each call's stage and hash, and approvals).
+`after_model` hook's result is compared with the stored message. Since M65 each
+tool call goes through its checks as live (lookup, arguments, permission, your
+`before_tool` hook, whether it needs approval), and how far it gets is compared
+with the record, as is the call your hook produced. A call that needs approval
+is given its recorded decision, standing decisions included, and nothing waits
+for a person. Every call gets its stored result; the tool never runs. Budgets
+are charged from the recorded costs, so a run stopped by its budget stops in
+the same place. The first difference ends the re-run with a `Divergence`
+naming the turn, the call's position if any, and what differed (`request`,
+`message`, `model call`, a call's `stage`, `call` or `approval`, or `end`). A
+re-run writes nothing, exports no telemetry, and calls no model, tool, MCP
+server, workspace or child run. It refuses, before anything runs, a run that
+is still going, a child, a plan run, an MCP run, and a run recorded before
+M63. [`52_replay.py`](scripts/52_replay.py) shows each case.
 
 ## Timings and telemetry
 
