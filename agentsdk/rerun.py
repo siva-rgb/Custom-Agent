@@ -15,11 +15,18 @@ Each message the re-run holds is as the store returns it: the stored assistant m
 the hook's once the two compare equal, and the stored results enter history, so hashes are like for
 like. Argument documents are normalised through `jsonb` in a read-only transaction, as the recording
 normalised them (FR-211).
+
+A compacted, recovered, abandoned or delegating run is re-run as one continuous run (FR-214, M66). At
+each stored `RunResumed` the re-run resets what a resume resets -- the compactor, the schema re-ask
+count -- and places the lost-workspace notice where the record has it; a compaction answer a crash cut
+off is skipped, charged as the resume charged it; and each child's recorded spend, its descendants'
+with it, is charged to the run's budget at the `delegate_task` call whose stored result names it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -27,11 +34,12 @@ from types import SimpleNamespace
 from typing import Any
 
 from .budget import BUDGET_EXCEEDED, SINGLE_RUN
+from .delegation import DELEGATE_TOOL
 from .errors import RunNotFound, RunNotReplayable, WorkspaceUnavailable, describe_exception
 from .events import EventType, RunEvent
 from .executor import PreparedCall, ToolExecutor
 from .hooks import HookAction, RuntimeHook
-from .loop import AgentLoop, _stop
+from .loop import WORKSPACE_LOST, AgentLoop, _stop
 from .model import ModelRequest, ModelResponse, Usage
 from .outcomes import ApprovalRequired, Completed
 from .primitives import Message, Role, ToolResult
@@ -44,6 +52,8 @@ _TERMINAL = {"RunCompleted", "RunFailed", "RunCancelled"}
 _STATUS_OF = {"RunCompleted": "completed", "RunFailed": "failed", "RunCancelled": "cancelled"}
 # FR-212: stored stages whose call may have run or never began: nothing of steps 1 to 5 is compared.
 _UNJUDGED = frozenset({"cancelled", "unknown", "lost"})
+# FR-71: how the loop's schema re-ask begins (loop.AgentLoop._ended).
+_REASK = "That answer did not match the required JSON schema: "
 
 
 @dataclass(frozen=True)
@@ -149,10 +159,50 @@ def _result(row: dict[str, Any]) -> ToolResult:
                       provenance=_provenance_from_json(row["provenance"]), is_error=row.get("is_error", False))
 
 
+def _child_named(result: dict[str, Any] | None) -> str | None:
+    """The child run a stored delegate_task result names (delegation.delegate_tool's report), or None."""
+    try:
+        named = json.loads((result or {}).get("content") or "").get("run_id")
+    except (ValueError, AttributeError):
+        return None
+    return named if isinstance(named, str) else None
+
+
+def _beside(dsn: str, run_id: str, tenant_id: str, project_id: str) -> dict[str, Any]:
+    """FR-214 (M66): what a re-run reads beside the record, in one read-only snapshot of the caller's
+    tenancy -- each child's spend with its descendants' (P6-D40), in the children's start order, as
+    FR-197's rebuild reads it; when each message was written; and when each RunResumed was."""
+    from .postgres import _checkout
+
+    with _checkout(dsn) as conn, conn.transaction():
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        tree = conn.execute(
+            "WITH RECURSIVE tree AS (SELECT run_id, parent_run_id, run_id AS top, started_at FROM runs"
+            " WHERE parent_run_id = %s AND tenant_id = %s AND project_id = %s"
+            " UNION SELECT r.run_id, r.parent_run_id, t.top, t.started_at FROM runs r JOIN tree t"
+            " ON r.parent_run_id = t.run_id WHERE r.tenant_id = %s AND r.project_id = %s)"
+            " SELECT run_id::text, top::text, started_at FROM tree",
+            (run_id, tenant_id, project_id, tenant_id, project_id)).fetchall()
+        top_of = {child: top for child, top, _ in tree}
+        events = conn.execute(
+            "SELECT run_id::text, event_type, payload FROM run_events WHERE run_id = ANY(%s::uuid[])"
+            " AND tenant_id = %s AND event_type IN ('ModelCalled', 'WorkspaceCommandEnded')"
+            " ORDER BY run_id, sequence_no", (list(top_of), tenant_id)).fetchall() if top_of else []
+        written = dict(conn.execute("SELECT sequence_no, created_at FROM messages WHERE run_id = %s"
+                                    " AND tenant_id = %s", (run_id, tenant_id)).fetchall())
+        resumed_at = dict(conn.execute("SELECT sequence_no, timestamp FROM run_events WHERE run_id = %s"
+                                       " AND tenant_id = %s AND event_type = 'RunResumed'",
+                                       (run_id, tenant_id)).fetchall())
+    started = sorted({(at, top) for _, top, at in tree if top_of.get(top) == top})
+    children = [(top, [(kind, payload) for owner, kind, payload in events if top_of[owner] == top])
+                for _, top in started]
+    return {"children": children, "written": written, "resumed_at": resumed_at}
+
+
 class _Record:
     """The record a re-run is served from: its model calls in order, and where it ends."""
 
-    def __init__(self, record: RunRecord, dsn: str, control: Any) -> None:
+    def __init__(self, record: RunRecord, dsn: str, control: Any, beside: dict[str, Any] | None = None) -> None:
         self.record, self._dsn, self._control = record, dsn, control
         self.turns: list[Turn] = [t for t in record.turns if t.model_called is not None]
         self.served = 0  # model calls served so far
@@ -162,6 +212,38 @@ class _Record:
         payload = terminal["payload"]
         self.status = payload.get("status") or _STATUS_OF[terminal["event_type"]]
         self.reason = payload.get("reason")
+        # FR-214 (M66): the RunResumed events after each model call, not yet crossed (one before the first
+        # resets nothing: no compaction, re-ask or notice precedes it); and each compaction answer with no
+        # ContextCompacted before the next RunResumed, cut off by a crash (point (h)) and made again after
+        # the resume.
+        self.resumes: dict[int, list[dict[str, Any]]] = {}
+        self.superseded: set[int] = set()
+        for index, turn in enumerate(self.turns):
+            self.resumes[index] = [e for e in turn.events if e["event_type"] == "RunResumed"]
+            kinds = [e["event_type"] for e in turn.events]
+            if turn.compaction and "RunResumed" in kinds and "ContextCompacted" not in kinds[:kinds.index("RunResumed")]:
+                self.superseded.add(index)
+        beside = beside or {"children": [], "written": {}, "resumed_at": {}}
+        self.written, self.resumed_at = beside["written"], beside["resumed_at"]
+        # P6-D40: each child's spend, its descendants' with it, charged at the delegate_task call whose
+        # stored result names it; a child none names, at the end of the turn of a call that names none.
+        self.spend = dict(beside["children"])
+        self.at_call: dict[tuple[int, int], str] = {}
+        unnamed: list[int] = []
+        for index, turn in enumerate(self.turns):
+            for call in turn.calls:
+                if call.call.get("name") != DELEGATE_TOOL:
+                    continue
+                child = _child_named(call.result)
+                if child in self.spend and child not in self.at_call.values():
+                    self.at_call[(index, call.position)] = child
+                else:
+                    unnamed.append(index)
+        self.at_turn_end: dict[int, list[str]] = {}
+        orphans = [child for child, _ in beside["children"] if child not in self.at_call.values()]
+        for number, child in enumerate(orphans):  # paired with the unnamed calls in order, declared
+            index = unnamed[min(number, len(unnamed) - 1)] if unnamed else 0
+            self.at_turn_end.setdefault(index, []).append(child)
 
     def diverge(self, subject: str, position: int | None = None) -> _Diverged:
         return _Diverged(Divergence(self._control.turns, position, subject))
@@ -329,16 +411,99 @@ class _ReplayLoop(AgentLoop):
     live and are compared, and each call is given its stored result and its recorded ToolCalled,
     charged its recorded workspace commands' costs. No approval is waited for and no step 6 runs."""
 
-    def __init__(self, *, served: _Record, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self._served = served
+    def __init__(self, *, served: _Record, stored: list[dict[str, Any]], **kwargs: Any) -> None:
+        # Each turn begins where a resumed run's would: FR-214's resets are made there.
+        super().__init__(tools_refresh=self._turn_begins, **kwargs)
+        self._served, self._stored = served, stored
+        self._reasked = False  # the loop's re-ask flag, reset at each RunResumed (FR-214)
 
-    async def _compact(self, *args: Any, **kwargs: Any) -> str | None:
+    async def _turn_begins(self) -> list[Any]:
+        await self._resumes()
+        return []
+
+    async def _resumes(self) -> bool:
+        """FR-214 (M66): before the next model call, each RunResumed after the last served one is
+        crossed, and each compaction answer a crash cut off is skipped, charged as FR-204 charged it.
+        True when one was crossed."""
+        served, crossed = self._served, False
+        while True:
+            if served.resumes.get(served.served - 1):
+                self._cross(served.resumes.pop(served.served - 1))
+                crossed = True
+            elif served.served in served.superseded:
+                payload = served.turns[served.served].model_called["payload"]
+                cost = payload.get("cost_usd")
+                usage, cost = Usage(**(payload.get("usage") or {})), None if cost is None else Decimal(str(cost))
+                self._meter.record(usage, cost)
+                if self._budget is not None:
+                    self._budget.charge(usage, cost)
+                served.served += 1
+            else:
+                return crossed
+
+    def _cross(self, resumed: list[dict[str, Any]]) -> None:
+        """What a resume resets: the compactor and its counters, in place, and the re-ask count -- one
+        when the gap's re-ask was written after its RunResumed, taken from the record, declared; then the
+        gap's lost-workspace notice, at its stored position (FR-204)."""
+        if self._compactor is not None:
+            self._compactor.__init__(self._compactor.policy, self._compactor.window)
+        held = self._sessions.history("")
+        last = self._stored[len(held) - 1] if 0 < len(held) <= len(self._stored) else None
+        at = self._served.resumed_at.get(resumed[-1]["sequence_no"])
+        written = None if last is None else self._served.written.get(last["sequence_no"])
+        self._reasked = (last is not None and last["role"] == "user" and (last.get("content") or "").startswith(_REASK)
+                         and at is not None and written is not None and written >= at)
+        while len(held) < len(self._stored) and self._stored[len(held)]["role"] == "user" \
+                and self._stored[len(held)].get("content") == WORKSPACE_LOST:
+            self._sessions.append("", Message(role=Role.USER, content=WORKSPACE_LOST))
+            held = self._sessions.history("")
+
+    async def _ended(self, run_id: str, meter: Any, message: Message, stop_reason: Any, turn: int,
+                     re_asked: bool) -> Any:
+        """The loop's decision with the re-ask count FR-214 resets. After a turn a RunResumed follows,
+        whether a re-ask follows is taken from the record, declared: a resume decides it again."""
+        current = self._served.current
+        if current is not None and current.resumed and self._output_schema is not None:
+            re_asked = not any((m.get("content") or "").startswith(_REASK) for m in current.user_messages)
+        else:
+            re_asked = self._reasked
+        ended = await super()._ended(run_id, meter, message, stop_reason, turn, re_asked)
+        if ended is None:
+            self._reasked = True
+        return ended
+
+    async def _compact(self, run_id: str, turn: int, history: list[Message], view: list[Any], tokens: int,
+                       instructions: str | None, model_settings: dict[str, Any], meter: Any) -> str | None:
         self._served.purpose = "compaction"  # its answer's purpose is compared (FR-212)
         try:
-            return await super()._compact(*args, **kwargs)
+            failure = await super()._compact(run_id, turn, history, view, tokens, instructions, model_settings,
+                                             meter)
         finally:
             self._served.purpose = "turn"
+        if failure is not None or not await self._resumes():
+            return failure
+        # FR-214: a RunResumed after the compaction -- killed before its next turn: the resumed run's turn
+        # begins again, its compactor reset, and compacts if that compactor finds it due.
+        history = await self._control.store(self._sessions.history, run_id)
+        compactor = self._compactor
+        view = compactor.view(history)
+        tokens = compactor.estimate(view, instructions, self._registry.schemas())
+        if not compactor.due(tokens):
+            return None
+        return await self._compact(run_id, turn, history, view, tokens, instructions, model_settings, meter)
+
+    def _charge_child(self, child: str) -> None:
+        """P6-D40: a child's recorded spend, its descendants' with it, charged to the run's budget as
+        FR-197's rebuild charges descendants; never to the run's own meter."""
+        if self._budget is None:
+            return
+        for kind, payload in self._served.spend.get(child, ()):
+            cost = payload.get("cost_usd")
+            cost = None if cost is None else Decimal(str(cost))
+            if kind == "ModelCalled":
+                self._budget.charge(Usage(**(payload.get("usage") or {})), cost)
+            elif cost is not None:
+                self._budget.charge(None, cost)
 
     async def _execute_tool_calls(self, run_id: str, tool_calls: Any, principal_context: Any,
                                   resumed: Any = None) -> list[Any]:
@@ -369,6 +534,11 @@ class _ReplayLoop(AgentLoop):
                     if self._budget is not None:
                         self._budget.charge(None, Decimal(str(cost)))
             outcomes.append(Completed(result=result, stage=record.result.get("stage")))
+            child = served.at_call.get((served.served - 1, index))
+            if child is not None:
+                self._charge_child(child)  # P6-D40: at the call whose stored result names it
+        for child in served.at_turn_end.pop(served.served - 1, ()):
+            self._charge_child(child)  # one no stored result names: at the end of its turn
         return outcomes
 
 
@@ -417,14 +587,15 @@ async def replay(runner: Any, run_id: str, spec: Any, config: Any) -> ReplayResu
     control.loop = asyncio.get_running_loop()
     control.run_id = record.run_id
     control.failure = config.pending_failure
-    served = _Record(record, dsn, control)
+    beside = await asyncio.to_thread(_beside, dsn, record.run_id, config.tenant_id, config.project_id)
+    served = _Record(record, dsn, control, beside)
     registry = _registry(runner, spec, config)
     window = runner._context_window(config, opened.recorded_model)
     scope = SimpleNamespace(run_id=record.run_id, tenant_id=config.tenant_id, project_id=config.project_id,
                             agent_id=spec.id, node_id=config.node_id, ledger_run_id=record.run_id)
     memory = InMemoryArtifactStore(config.tenant_id, config.project_id, runs=lambda *_: True)
     loop = _ReplayLoop(
-        served=served, model_client=served, session_store=_Sessions(served),
+        served=served, stored=record.messages, model_client=served, session_store=_Sessions(served),
         tool_executor=ToolExecutor(registry=registry, permission_checker=spec.checker(), hook=runner._hook,
                                    scope=scope),
         tool_registry=registry, event_sink=events, assembler=runner._assembler,

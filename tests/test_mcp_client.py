@@ -1589,6 +1589,7 @@ def test_a_stalled_test_dumps_its_asyncio_tasks_too(tmp_path):
     loop polling. The conftest watchdog prints every running loop's task stacks on the same
     timeout. Run in a pytest session of its own, with the suite's conftest copied in unchanged."""
     (tmp_path / "conftest.py").write_bytes((REPO / "tests" / "conftest.py").read_bytes())
+    (tmp_path / "network_retry.py").write_bytes((REPO / "tests" / "network_retry.py").read_bytes())  # conftest imports it
     (tmp_path / "pytest.ini").write_text("\n".join(["[pytest]", "asyncio_mode = auto", "faulthandler_timeout = 2", ""]))
     (tmp_path / "test_stuck.py").write_text("\n".join([
         "import asyncio", "", "",

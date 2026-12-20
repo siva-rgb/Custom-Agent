@@ -26,6 +26,18 @@ Each refusal -- another tenancy's run, a run still running, a child, a plan run,
 caller's lease, an MCP run, a run not recorded, and the caller's own lease and MCP server -- is made
 before anything runs.
 
+A compacted, recovered, abandoned or delegating run is re-run as one continuous run (FR-214, M66):
+at each stored RunResumed the re-run resets what a resume resets, places the lost-workspace notice
+where the record has it, skips a compaction answer a crash cut off, and charges a child's recorded
+spend at the delegate_task call that names it. The example records a compacted run, a delegating run,
+a run whose budget stop depends on its child's spend, a run recovered at each of example 49's crash
+points -- built by example 49's processes, killed and recovered, offering no MCP tool, so its `input`
+and `mcp` points are left out and `before-task` leaves no run -- a run recovered with its workspace
+lost while a call of its turn needed approval, one killed after its compaction and before its next
+turn, and an abandoned run, all on FakeProvider; re-runs each unchanged; and re-runs with the
+compaction policy's threshold raised, a hook changing only the turn after a resume, and
+`Delegation.approval` now asking, each diverging where it first reaches.
+
 Run it
   python scripts/52_replay.py --postgres            # PostgreSQL (DATABASE_URL); scripted models, FakeProvider
   python scripts/52_replay.py --postgres --docker   # the workspace runs on DockerProvider
@@ -43,6 +55,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import uuid
 from dataclasses import replace
 from decimal import Decimal
@@ -55,6 +68,7 @@ from agentsdk import AgentSpec, Persistence, RunConfig, RunStatus, Runner  # noq
 from agentsdk.budget import BudgetGovernor, BudgetPolicy  # noqa: E402
 from agentsdk.errors import ModelError, RunNotFound, RunNotReplayable  # noqa: E402
 from agentsdk.hooks import HookAction, HookOutcome, RuntimeHook  # noqa: E402
+from agentsdk.loop import WORKSPACE_LOST  # noqa: E402
 from agentsdk.model import ModelResponse  # noqa: E402
 from agentsdk.permissions import AllowlistPermissionChecker  # noqa: E402
 from agentsdk.postgres import PostgresRunStore  # noqa: E402
@@ -92,6 +106,13 @@ EX49.PLANS.update({
     "ex52-approvals": [[call("ask")], [call("ask")]],
     "ex52-check": [[call("checked")]],
     "ex52-held-ask": [[call("hold"), call("ask")]],
+})
+# M66 (FR-214): a run lost its workspace with a call needing approval in its paused turn; one killed after
+# its compaction, before its next turn; one whose budget stop depends on its child's spend.
+EX49.PLANS.update({
+    "ex52-lost": [[call("write_workspace_file", path="notes.txt", content=EX49.NOTE), call("ask")]],
+    "ex52-compacted": [[call("quick_a")], [call("bulky")]],
+    "ex52-delegated": [[call("delegate_task", objective="child49: answer ok", files=[])], [call("quick_a")]],
 })
 STAND_INS = ("model client", "tool", "MCP server", "workspace provider", "child-run driver", "telemetry exporter",
              "store")
@@ -148,13 +169,17 @@ class Provider:
 
 
 class Store(PostgresRunStore):
-    """The run store, every call made of it counted; while `refusing`, each is refused."""
+    """The run store, every call made of it counted; while `refusing`, each is refused. Not the lease
+    renewer's: it renews the live runs of its Runner, on its own thread, and a tick that began before a
+    run ended can call after it (seen in M66's Docker gate); a re-run holds no lease, and a claim of one
+    would be counted on the re-run's own path."""
 
     refusing = False
 
     def __getattribute__(self, name):
         value = object.__getattribute__(self, name)
-        if name.startswith("_") or name == "refusing" or not callable(value):
+        if name.startswith("_") or name == "refusing" or not callable(value) \
+                or threading.current_thread().name == "agentsdk-lease-renewer":
             return value
         COUNTS.store += 1
         if Store.refusing:
@@ -531,6 +556,9 @@ async def postgres(dsn: str, docker: bool) -> list[tuple[str, bool | None, str |
             # Refusals, each before anything runs.
             checks += await _refusals(dsn, docker, tenant, other, again, replays, ledger, early, control_run, child,
                                       control, general)
+
+            # M66 (FR-214): compacted, recovered, abandoned and delegating runs.
+            checks += await recovered(dsn, docker, work, tenant, ledger, replays, log)
         checks.append(("every re-run left every stand-in's count unchanged (a refusing store counts its refusals)",
                        None if replays.done == 0 else not replays.moved,
                        f"{replays.done} re-runs; moved {replays.moved[:3]}"))
@@ -602,8 +630,11 @@ async def _refusals(dsn, docker, tenant, other, again, replays, ledger, early, c
     async def refused(run_id, spec, config):
         before, rows = COUNTS.snapshot(), EX51._counts(dsn)
         said = await _refused(replays, again, run_id, spec, config)
-        unchanged = COUNTS.snapshot() == before and EX51._counts(dsn) == rows
-        return said, unchanged
+        after, rows_after = COUNTS.snapshot(), EX51._counts(dsn)
+        moved = {k: after[k] - before[k] for k in after if after[k] != before[k]}
+        moved.update({t: rows_after.get(t, 0) - rows.get(t, 0) for t in set(rows) | set(rows_after)
+                      if rows.get(t) != rows_after.get(t)})
+        return (said if not moved else f"{said}; moved {moved}"), not moved
 
     checks.append(("a run still running is refused `not ended`, before anything runs",
                    early.get("running refusal") == "not ended", f"{early.get('running refusal')}"))
@@ -671,6 +702,254 @@ async def _refusals(dsn, docker, tenant, other, again, replays, ledger, early, c
     return checks
 
 
+# --- M66: compacted, recovered, abandoned and delegating runs (FR-214) ----------------------------------
+#
+# Built on FakeProvider by example 49's processes, killed at its crash points and recovered here, as example
+# 51 builds them -- but offering no MCP tool, since a run that offers one is refused `mcp` (P6-D36): its
+# `input` and `mcp` points are left out, and `before-task` leaves no run.
+
+KILLS = {"ex52-lost": "paused"}  # a new point killed at an example 49 point's boundary
+COMPACTING = ("compaction", "ex52-compacted")
+POINTS66 = [p for p in EX49.POINTS if p not in ("before-task", "input", "mcp")] + ["ex52-lost", "ex52-compacted"]
+_AGENT49, _CONFIG49 = EX49.agent, EX49.config
+
+
+def agent66():
+    """Example 49's general agent, offering no MCP tool."""
+    spec, general = _AGENT49(False)
+    return replace(spec, tool_profile=tuple(t for t in spec.tool_profile
+                                            if not t.startswith(f"{EX49.SERVER}__"))), general
+
+
+def runner66(dsn, log, *, die_at=None, chosen=None) -> Runner:
+    """Example 49's Runner with no MCP server."""
+    return Runner({"m": EX49.ScriptedModel(die_at)}, tools=EX49.tools(), hook=EX49.Hooks(),
+                  model_registry=EX49.registry(), workspace_provider=chosen or EX49.provider(False),
+                  persistence=Persistence.postgres(dsn, create_schema=False), lease_seconds=EX49.LEASE)
+
+
+def config66(general, tenant, point):
+    return _CONFIG49(general, tenant, "compaction" if point in COMPACTING else point)
+
+
+def _owner(point, tenant, log, recover, die):
+    """This process as example 49's owner process, offering no MCP tool, killed at `point`."""
+    from agentsdk import postgres
+    from agentsdk.events import EventType
+
+    kill_at = EX49._kill_at
+
+    def killing(name):
+        if name != "ex52-compacted":
+            return kill_at(KILLS.get(name, name))
+        real = postgres.PostgresSessionStore.append_with_event
+
+        def after_compaction(self, *args, **kwargs):  # killed once its compaction is stored
+            done = real(self, *args, **kwargs)
+            if args[3] is EventType.CONTEXT_COMPACTED:
+                os._exit(EX49.KILLED)
+            return done
+        postgres.PostgresSessionStore.append_with_event = after_compaction
+
+    EX49.STATE["log"], EX49.STATE["die"] = log, die
+    EX49.agent = lambda docker: agent66()
+    EX49.runner = lambda dsn, docker, log_, die_at=None, chosen=None: runner66(dsn, log_, die_at=die_at, chosen=chosen)
+    EX49.config, EX49._kill_at = config66, killing
+    return asyncio.run(EX49.owner(point, tenant, False, log, recover))
+
+
+def _spawn(point, tenant, log, recover=None):
+    import subprocess
+
+    argv = [sys.executable, __file__, "--owner", point, tenant, log, "--die", "recovering-model" if recover else point]
+    done = subprocess.run(argv + (["--recover", recover] if recover else []), capture_output=True, text=True,
+                          timeout=300)
+    run_id = next((line.split()[1] for line in done.stdout.splitlines() if line.startswith("RUN ")), None)
+    return done.returncode, run_id, done.stdout + done.stderr
+
+
+async def _killed(dsn, work, tenant, point, shared):
+    """A run of `point` started in its own process, killed at the point, and recovered here -- or, for
+    `abandoned`, abandoned here. Returns its run_id."""
+    log = EX49._logging(str(work / f"{point}.jsonl"))
+    Path(log).touch()
+    code, run_id, out = await asyncio.to_thread(_spawn, point, tenant, log)
+    if code != EX49.KILLED or run_id is None or not await EX49._lapsed(dsn, run_id):
+        raise RuntimeError(f"not killed and lapsed: exit {code}: {out[-300:]}")
+    spec, general = agent66()
+    async with runner66(dsn, log, chosen=shared) as resumer:
+        if point == "abandoned":
+            await resumer.abandon(run_id, tenant, PROJECT, reason="ex52 abandoned")
+            return run_id
+        if point == "recovering":  # its first recovery killed too
+            code, _, out = await asyncio.to_thread(_spawn, point, tenant, log, run_id)
+            if code != EX49.KILLED or not await EX49._lapsed(dsn, run_id):
+                raise RuntimeError(f"the recovery was not killed: exit {code}: {out[-300:]}")
+        handle = await resumer.resume(run_id, spec, config66(general, tenant, point))
+        result, _ = await EX49._finish(resumer, tenant, handle)
+    if result.status is not RunStatus.COMPLETED:
+        raise RuntimeError(f"recovered {result.status.value}: {result.error}")
+    return run_id
+
+
+def _kinds(dsn, run_id):
+    """The event kinds of a run, in order."""
+    return [k for (k,) in EX51._rows(dsn, "SELECT event_type FROM run_events WHERE run_id = %s ORDER BY sequence_no",
+                                     run_id)]
+
+
+def _witness(dsn, point, run_id):
+    """What a recovered run must hold for its re-run to show FR-214: (ok, why)."""
+    kinds = _kinds(dsn, run_id)
+    resumed = kinds.count("RunResumed")
+    if point == "final":
+        return resumed == 0, f"{resumed} RunResumed; finished from its stored terminal event"
+    if point == "compaction":  # (h): its compaction cut off, made again after the resume
+        cut = kinds.index("RunResumed") if resumed else 0
+        early = kinds[:cut]
+        ok = resumed == 1 and "ContextCompacted" not in early and kinds.count("ContextCompacted") == 1
+        return ok, f"{resumed} RunResumed, ContextCompacted {kinds.count('ContextCompacted')}, none before the resume"
+    if point == "ex52-compacted":
+        cut = kinds.index("RunResumed") if resumed else 0
+        ok = resumed == 1 and "ContextCompacted" in kinds[:cut]
+        return ok, f"{resumed} RunResumed, compacted {kinds.count('ContextCompacted')} time(s), once before the resume"
+    if point in ("between-turns", "ex52-lost"):
+        notices = EX51._rows(dsn, "SELECT count(*) FROM messages WHERE run_id = %s AND role = 'user' AND content = %s",
+                             run_id, WORKSPACE_LOST)[0][0]
+        asked = kinds.count("ApprovalDecided")
+        ok = resumed == 1 and notices == 1 and (point != "ex52-lost" or asked == 1)
+        return ok, f"{resumed} RunResumed, {notices} lost-workspace notice(s), {asked} decision(s)"
+    if point == "recovering":
+        return resumed == 2, f"{resumed} RunResumed"
+    return resumed == 1, f"{resumed} RunResumed"
+
+
+async def recovered_runs(dsn, work, tenant, ledger, shared):
+    """M66's runs: [(kind, run_id, spec, config, (ok, why))], and the failures met building them."""
+    runs, failed = [], []
+    spec, general = agent66()
+    log = EX49._logging(str(work / "ex52-m66.jsonl"))
+    Path(log).touch()
+    async with runner66(dsn, log, chosen=shared) as live:
+        config = config66(general, tenant, "compaction")
+        done = await live.run(spec, task("compaction"), config)
+        kinds = _kinds(dsn, done.run_id)
+        runs.append(("a compacted run", done.run_id, spec, config,
+                     (done.status is RunStatus.COMPLETED and "ContextCompacted" in kinds,
+                      f"{done.status.value}, compacted {kinds.count('ContextCompacted')} time(s)")))
+
+        config = config66(general, tenant, "child")
+        done = await live.run(spec, task("child"), config)
+        children = EX51._rows(dsn, "SELECT count(*) FROM runs WHERE parent_run_id = %s", done.run_id)[0][0]
+        runs.append(("a delegating run", done.run_id, spec, config,
+                     (done.status is RunStatus.COMPLETED and children == 1, f"{done.status.value}, {children} child")))
+        ledger.record()
+        own = [Decimal(p["cost_usd"]) for p in EX49._events(dsn, done.run_id, "ModelCalled")]
+        child = [Decimal(p["cost_usd"]) for (p,) in EX51._rows(
+            dsn, "SELECT payload FROM run_events WHERE event_type = 'ModelCalled' AND run_id IN"
+                 " (SELECT run_id FROM runs WHERE parent_run_id = %s)", done.run_id)]
+
+        # The stop depends on the child's spend: under the ceiling with the parent's first call alone, over
+        # it once the child's calls are charged.
+        ceiling = own[0] + sum(child) / 2
+        config = replace(config66(general, tenant, "ex52-delegated"),
+                         budget=BudgetPolicy(run_ceiling_usd=ceiling))
+        done = await live.run(spec, task("ex52-delegated"), config)
+        calls = len(EX49._events(dsn, done.run_id, "ModelCalled"))
+        runs.append(("a run whose budget stop depends on its child's spend", done.run_id, spec, config,
+                     (done.error == "budget_exceeded" and calls == 1 and own[0] < ceiling,
+                      f"{done.error} after {calls} model call(s); its own spend {own[0]} under {ceiling}")))
+    ledger.record()
+
+    for point in [*POINTS66, "abandoned"]:
+        try:
+            run_id = await _killed(dsn, work, tenant, point, shared)
+        except Exception as exc:  # noqa: BLE001 - one point's failure is reported, the rest still run
+            failed.append((f"built: a run killed at crash point {point}", False, f"{type(exc).__name__}: {exc}"[:300]))
+            continue
+        finally:
+            ledger.record()
+        if point == "abandoned":
+            reasons = [p.get("reason") for p in EX49._events(dsn, run_id, "RunCancelled")]
+            runs.append(("an abandoned run", run_id, spec, config66(general, tenant, point),
+                         (reasons == ["ex52 abandoned"], f"cancelled {reasons}")))
+            continue
+        kind = {"ex52-lost": "a run recovered with its workspace lost, a call of its turn needing approval",
+                "ex52-compacted": "a run killed after its compaction, before its next turn",
+                "compaction": "a run killed at crash point (h), its compaction cut off"}.get(
+            point, f"a run recovered at crash point {point}")
+        runs.append((kind, run_id, spec, config66(general, tenant, point), _witness(dsn, point, run_id)))
+    return runs, failed
+
+
+def _changes66(dsn, docker, log, shared, by_kind):
+    """M66's changes: (label, kind, make(spec, config) -> (Runner, spec, config), where it first diverges)."""
+    first = {}
+    for kind, at in (("a compacted run", "compaction"), ("a run recovered at crash point model-call", "resumed")):
+        if kind in by_kind:
+            payloads = EX49._events(dsn, by_kind[kind][0], "ModelCalled")
+            turns = [p["turn"] for p in payloads if (p.get("purpose") == "compaction") == (at == "compaction")]
+            first[kind] = turns[0] if at == "compaction" else turns[-1]
+
+    def again(spec, config):
+        return runner(dsn, docker, log, shared=shared), spec, config
+
+    def raised(spec, config):
+        return again(spec, replace(config, context_policy=replace(config.context_policy, context_window=1_000_000)))
+
+    def asking(spec, config):
+        return again(replace(spec, delegate=replace(spec.delegate, approval=ApprovalPolicy.REQUIRE_APPROVAL)), config)
+
+    def after_resume(spec, config):
+        at = first["a run recovered at crash point model-call"]
+        return runner(dsn, docker, log, hook=Changed("before_model", at), shared=shared), spec, config
+
+    return [
+        ("the compaction policy's threshold raised asks for a turn's call where the record compacted",
+         "a compacted run", raised, (first.get("a compacted run"), "purpose")),
+        ("a before_model hook changing only the turn after a resume diverges at that turn's request",
+         "a run recovered at crash point model-call", after_resume,
+         (first.get("a run recovered at crash point model-call"), "request")),
+        ("Delegation.approval now asking, with no decision recorded, diverges at the delegate_task call",
+         "a delegating run", asking, (1, "approval")),
+    ]
+
+
+async def recovered(dsn, docker, work, tenant, ledger, replays, log):
+    """FR-214: each M66 run re-run with its own spec and config, then with one change at a time."""
+    checks = []
+    shared = Provider(EX49.provider(False))
+    try:
+        runs, failed = await recovered_runs(dsn, work, tenant, ledger, shared)
+    finally:
+        EX49._logging(log)  # the tools log to this example's own file again
+    checks += failed
+    again = runner(dsn, docker, log, shared=shared)
+    by_kind = {kind: (run_id, spec, config) for kind, run_id, spec, config, _ in runs}
+    async with again:
+        for kind, run_id, spec, config, (ok, why) in runs:
+            result = await replays(again, run_id, spec, config)
+            terminal = [k for k in _kinds(dsn, run_id) if k in ("RunCompleted", "RunFailed", "RunCancelled")]
+            stored = EX51._rows(dsn, "SELECT payload FROM run_events WHERE run_id = %s AND event_type = %s"
+                                     " ORDER BY sequence_no DESC LIMIT 1", run_id, terminal[-1])[0][0] if terminal else {}
+            end = (stored.get("status"), stored.get("reason"))
+            checks.append((f"re-run with its own spec and config, no divergence, its recorded end: {kind}",
+                           ok and result.divergence is None and (result.status.value, result.reason) == end,
+                           f"recorded {end}; re-run {_end(result)}; {why}"))
+    for label, kind, make, expected in _changes66(dsn, docker, log, shared, by_kind):
+        if kind not in by_kind:
+            checks.append((label, None, f"{kind} was not recorded"))
+            continue
+        run_id, spec, config = by_kind[kind]
+        rerunner, spec, config = make(spec, config)
+        async with rerunner:
+            result = await replays(rerunner, run_id, spec, config)
+        found = None if result.divergence is None else (result.divergence.turn, result.divergence.subject)
+        checks.append((label, found == expected and (result.status, result.reason) == (RunStatus.FAILED, "diverged"),
+                       f"expected {expected}, found {_end(result)}"))
+    return checks
+
+
 def _plan():
     from agentsdk.plan import BudgetReservation, PlanNode, PlanVersion
 
@@ -697,8 +976,13 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--postgres", action="store_true", help="PostgreSQL (DATABASE_URL), scripted models")
     mode.add_argument("--offline", action="store_true", help="in memory: what is refused")
+    mode.add_argument("--owner", nargs=3, metavar=("POINT", "TENANT", "LOG"), help=argparse.SUPPRESS)
+    parser.add_argument("--recover", help=argparse.SUPPRESS)
+    parser.add_argument("--die", help=argparse.SUPPRESS)
     parser.add_argument("--docker", action="store_true", help="the workspace runs on DockerProvider")
     args = parser.parse_args()
+    if args.owner:
+        return _owner(*args.owner, args.recover, args.die)
     if args.offline:
         failed = EX51.report(asyncio.run(offline()))
         print("[SKIP] runs re-run from the store need Postgres: run with --postgres")

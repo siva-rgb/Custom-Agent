@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-12-12T16:08:27.715Z"
+    "updated_at": "2026-12-20T03:20:52.619Z"
   },
   "policy": {
     "ponytail": "full",
@@ -25,7 +25,7 @@
   "lifecycle": {
     "phase": "build",
     "status": "active",
-    "active_task": "M66-replay-recovered",
+    "active_task": "M67-replay-contention",
     "blocker": null,
     "next_action": "Run the task pre-flight."
   },
@@ -3423,6 +3423,14 @@
       "status": "accepted",
       "source": ".genesis/reviews/M65-review-prompt.md",
       "recorded_at": "2026-12-12T07:19:46.544Z"
+    },
+    {
+      "id": "DECISION-a2453bf9",
+      "title": "One visible retry for a test that failed only because the network did (M66)",
+      "text": "Owner, 2026-12-19, after M66 gate runs 3, 5 and 6 failed on outside causes alone (external kill, Wi-Fi drop leaving example.com unresolved, gateway connection reset) while every offline test passed. tests/network_retry.py, imported by tests/conftest.py: a test whose call phase fails with ModelProviderUnavailable, ModelRateLimited or ModelTimeout, or with an egress refusal list containing 'unresolved', runs once more; a failure in setup or teardown, or for any other reason, is never retried, and a cause that persists fails both attempts. Every retry is listed under 'RETRIED after a network failure' at the end of the session, so it is in the gate evidence. The live golden eval's attempts == 1 assertion (retry must never be silent) becomes a listed retry. tests/test_network_retry.py proves each case in a pytest session of its own; mutants removing the retry, the teardown guard, the DNS cause or the summary are each killed.",
+      "status": "accepted",
+      "source": "tests/network_retry.py; tests/test_network_retry.py",
+      "recorded_at": "2026-12-19T07:07:04.887Z"
     }
   ],
   "knowledge": [
@@ -5033,6 +5041,30 @@
       "source": "M74 gate runs 2026-12-07 and 2026-12-08",
       "tags": [],
       "recorded_at": "2026-12-08T15:18:55.112Z"
+    },
+    {
+      "id": "KNOWLEDGE-9ec02902",
+      "title": "M66 gates run 5: example 43 unresolved on a Wi-Fi drop, parked (owner)",
+      "text": "M66-replay-recovered gate run 5 (2026-12-14 16:25-22:57 IST): unit 13 passed, regression 4747 passed, docker 250 passed and 1 failed: test_example_43_holds_every_check_on_docker[postgres-5], the allowed fetch of example.com was refused unresolved. The Wi-Fi disconnected and reconnected at 21:24, 21:32 and 21:49 during the Docker gate (WLAN-AutoConfig 8003/8001); DNS was healthy afterwards. M66 touches no egress or DNS code; the same test passed in run 3 on this code. Owner chose to park and rerun later, unchanged.",
+      "source": "WLAN-AutoConfig operational log; .genesis/evidence/M66-replay-recovered-docker.json",
+      "tags": [],
+      "recorded_at": "2026-12-14T17:30:53.617Z"
+    },
+    {
+      "id": "KNOWLEDGE-9efe9ee4",
+      "title": "M66 gates run 6: regression failed on a live gateway reset, docker passed",
+      "text": "M66-replay-recovered gate run 6 (2026-12-18 18:43 to 2026-12-19 01:44 IST): unit 13 passed; regression 4746 passed and 1 failed: tests/test_golden_eval.py::test_the_same_eval_passes_against_a_live_provider[bedrock.anthropic.claude-haiku-4-5] completed its run but needed 2 attempts, the first failing at the model boundary with ModelProviderUnavailable (upstream connect error, connection termination); the test fails any retried live run by design. Docker 251 passed (3:14:07), example 43 included. M66 touches no model client or gateway code. Every M66 gate has passed on this code in some run; failures since run 2 have outside causes (run 3 external kill, run 5 Wi-Fi drop, run 6 gateway reset).",
+      "source": ".genesis/evidence/M66-replay-recovered-regression.json",
+      "tags": [],
+      "recorded_at": "2026-12-18T20:14:20.807Z"
+    },
+    {
+      "id": "KNOWLEDGE-25dc8427",
+      "title": "M66 gates run 7: three tests copying the conftest could not import network_retry",
+      "text": "M66-replay-recovered gate run 7 (2026-12-19 12:42-18:55 IST): unit 13 passed, docker 251 passed, regression 4746 passed and 3 failed: test_approval_contention::test_a_second_test_session_is_refused_while_one_runs, test_mcp_client::test_a_stalled_test_dumps_its_asyncio_tasks_too, test_validation_and_guard::test_the_fixture_fails_an_unoffloaded_call_naming_it_and_permits_the_other_two. Each copies tests/conftest.py alone into tmp_path and runs a pytest session there; the conftest's new import of network_retry (DECISION-a2453bf9) found no module. Fix: each also copies tests/network_retry.py beside it. Those files, test_network_retry, test_golden_eval and test_plan's conftest check: 168 passed. Caused by not running every test that touches the changed conftest before the gate.",
+      "source": ".genesis/evidence/M66-replay-recovered-regression.json",
+      "tags": [],
+      "recorded_at": "2026-12-19T13:33:05.608Z"
     }
   ],
   "tasks": [
@@ -9772,7 +9804,7 @@
     {
       "id": "M66-replay-recovered",
       "outcome": "Compacted, recovered, abandoned and delegating runs re-run as one continuous run: resets at each stored RunResumed, superseded answers skipped, the lost notice placed, children's spend charged",
-      "state": "active",
+      "state": "done",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9788,29 +9820,49 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_replay_recovered.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M66-replay-recovered-unit.json",
+            "source_hash": "7e1ba8f07349a9b5329db14655b848b73e34323b4e1734573b8b67cc08cdac04",
+            "hash": "9cbbca654dd70e5b2bcd5b20f5967c017b6cd413fb808d6e93fc8b11712f17a4",
+            "observed_at": "2026-12-19T13:33:31.775Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M66-replay-recovered-regression.json",
+            "source_hash": "7e1ba8f07349a9b5329db14655b848b73e34323b4e1734573b8b67cc08cdac04",
+            "hash": "89f8075f56dfdf8178fec6f8d58fcb883ed3286ef0b3532058cc902dc477d849",
+            "observed_at": "2026-12-19T17:17:50.412Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py tests/test_replay.py tests/test_replay_recovered.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M66-replay-recovered-docker.json",
+            "source_hash": "7e1ba8f07349a9b5329db14655b848b73e34323b4e1734573b8b67cc08cdac04",
+            "hash": "0351223cf1ad6295d83ea8b478f49dd8cca075e2db0b4d849a72ab57f1909374",
+            "observed_at": "2026-12-19T20:09:35.717Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "Owner approved after the L4 review (approve, no blocking findings; S1, S2, N1 fixed), the example 52 renewer-thread fix, and the one-visible-network-retry change (DECISION-a2453bf9); gate run 8 passed unit 13, regression 4749, docker 251 with no retries.",
+            "source_hash": "7e1ba8f07349a9b5329db14655b848b73e34323b4e1734573b8b67cc08cdac04",
+            "observed_at": "2026-12-20T03:20:52.147Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -9819,12 +9871,12 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:08.993Z",
-      "updated_at": "2026-12-08T15:42:29.231Z"
+      "updated_at": "2026-12-20T03:20:52.618Z"
     },
     {
       "id": "M67-replay-contention",
       "outcome": "Runs of two tenancies killed, recovered and abandoned across processes are each rebuilt with no discrepancy and re-run with no divergence, each change diverging where it first reaches, nothing written, nothing live called, nothing crossed, Phase 6 increment 3 exit signal (example 53)",
-      "state": "queued",
+      "state": "active",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -12927,6 +12979,15 @@
       "task": "M65-replay-tools",
       "human": "siva-rgb (owner)",
       "reason": "Owner reviewed M65: unit, regression and Docker gates pass; review round 1 ledger F1-F2, N1-N4 fixed or recorded (DECISION-48b15792), idempotency-key fix, two near-equivalent surviving mutants disclosed",
+      "revision": null
+    },
+    {
+      "id": "15bb289b-b1ba-44d8-bef6-f432dc834d09",
+      "at": "2026-12-20T03:20:52.147Z",
+      "action": "approve",
+      "task": "M66-replay-recovered",
+      "human": "siva-rgb (owner)",
+      "reason": "Owner approved after the L4 review (approve, no blocking findings; S1, S2, N1 fixed), the example 52 renewer-thread fix, and the one-visible-network-retry change (DECISION-a2453bf9); gate run 8 passed unit 13, regression 4749, docker 251 with no retries.",
       "revision": null
     }
   ],

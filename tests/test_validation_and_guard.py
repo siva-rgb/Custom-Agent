@@ -297,6 +297,7 @@ def test_the_fixture_fails_an_unoffloaded_call_naming_it_and_permits_the_other_t
     """AC-65, run in a separate pytest session with the suite's own conftest.py copied in
     unchanged, because what is under test is whether that fixture fails a test."""
     (tmp_path / "conftest.py").write_bytes((REPO / "tests" / "conftest.py").read_bytes())
+    (tmp_path / "network_retry.py").write_bytes((REPO / "tests" / "network_retry.py").read_bytes())  # conftest imports it
     (tmp_path / "pytest.ini").write_text("[pytest]\nasyncio_mode = auto\n")
     (tmp_path / "test_inner.py").write_text(textwrap.dedent(INNER_TESTS))
     env = {**os.environ, "PYTHONPATH": str(REPO)}

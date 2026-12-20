@@ -233,3 +233,7 @@ def asyncio_tasks_dumped_on_a_stall(request):
         yield
     finally:
         timer.cancel()
+
+
+# M66 (owner, 2026-12-19): one visible retry for a test that failed only because the network did.
+from network_retry import pytest_runtest_protocol, pytest_terminal_summary, retry_reported  # noqa: E402,F401

@@ -1090,11 +1090,12 @@ async def test_a_re_run_asks_its_store_for_nothing_but_the_read():
 # =================================================================================================
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "scripts" / "52_replay.py"
-# 12 runs re-run unchanged, 11 changes, the control, 9 refusals, the counts, the row counts, the removal.
-EXAMPLE_CHECKS = 36
+# 12 runs re-run unchanged, 11 changes, the control, 9 refusals, the counts, the row counts, the removal;
+# M66's 21 compacted, recovered, abandoned and delegating runs re-run unchanged and its 3 changes.
+EXAMPLE_CHECKS = 60
 
 
-def _example(*args, env_extra=None, timeout=1800):
+def _example(*args, env_extra=None, timeout=3600):
     import subprocess
     import sys
 

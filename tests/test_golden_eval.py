@@ -662,7 +662,7 @@ def test_the_live_retry_recognises_the_whole_model_error_family():
 
 
 @pytest.mark.parametrize("model_id", LIVE_MODELS)
-async def test_the_same_eval_passes_against_a_live_provider(model_id):
+async def test_the_same_eval_passes_against_a_live_provider(model_id, retry_reported):
     """AC-9: the SAME eval, two upstream providers, no source change. `model_id`
     is the only thing that varies -- task, tools, spec and assertions are shared
     with the scripted half above.
@@ -743,11 +743,11 @@ async def test_the_same_eval_passes_against_a_live_provider(model_id):
         "would pass even if the client stopped authenticating"
     )
 
-    # A retry is legitimate but must never be silent.
-    assert run.attempts == 1, (
-        f"{model_id} needed {run.attempts} attempts. The run itself passed, but "
-        f"the first attempt failed at the model boundary with: {run.first_error!r}"
-    )
+    # A retry is legitimate but must never be silent: from M66 (owner, 2026-12-19) it is listed
+    # under "RETRIED after a network failure" at the end of the session instead of failing a run
+    # that passed. _execute_live retries once, so a gateway fault that persists still fails above.
+    if run.attempts > 1:
+        retry_reported(f"the first attempt failed at the model boundary with: {run.first_error!r}")
 
     # AC-10 on this run's rows, whole-row.
     for table in ("runs", "messages", "run_events", "execution_manifests"):

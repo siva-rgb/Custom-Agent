@@ -1,0 +1,22 @@
+{
+  "task": "M66-replay-recovered",
+  "gate": "unit",
+  "command": ".venv\\Scripts\\python.exe -m pytest tests/test_replay_recovered.py -q -p no:cacheprovider",
+  "started_at": "2026-12-19T13:33:13.124Z",
+  "observed_at": "2026-12-19T13:33:31.775Z",
+  "exit_code": 0,
+  "signal": null,
+  "stdout": ".............                                                            [100%]\r\n13 passed in 16.89s\r\n",
+  "stderr": "",
+  "revision": {
+    "commit": "aeb6ee45f45e16a9925a8536108cc785f0f4259d",
+    "dirty": true
+  },
+  "source_hash": "7e1ba8f07349a9b5329db14655b848b73e34323b4e1734573b8b67cc08cdac04",
+  "environment": {
+    "node": "v26.13.1",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "hash": "9cbbca654dd70e5b2bcd5b20f5967c017b6cd413fb808d6e93fc8b11712f17a4"
+}

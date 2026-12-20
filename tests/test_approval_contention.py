@@ -507,6 +507,7 @@ def test_a_second_test_session_is_refused_while_one_runs(tmp_path):
     """M32 round 1: two sessions at once on the shared database broke AC-44 at M31 and M32.
     A session started outside this one -- not inheriting its variable -- stops at once."""
     (tmp_path / "conftest.py").write_bytes((REPO / "tests" / "conftest.py").read_bytes())
+    (tmp_path / "network_retry.py").write_bytes((REPO / "tests" / "network_retry.py").read_bytes())  # conftest imports it
     (tmp_path / "pytest.ini").write_text("[pytest]\nasyncio_mode = auto\n")
     (tmp_path / "test_inner.py").write_text("def test_nothing():\n    pass\n")
     env = {name: value for name, value in os.environ.items() if name != "AGENTSDK_TEST_SESSION"}

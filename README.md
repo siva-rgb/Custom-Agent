@@ -695,6 +695,15 @@ server, workspace or child run. It refuses, before anything runs, a run that
 is still going, a child, a plan run, an MCP run, and a run recorded before
 M63. [`52_replay.py`](scripts/52_replay.py) shows each case.
 
+Since M66 a run that was compacted, recovered after a crash, abandoned, or that
+delegated work re-runs as one continuous run. Where the record shows a resume,
+the re-run resets what a resume resets (the compactor, the schema re-ask
+count) and puts the lost-workspace notice back where it was stored. A
+compaction cut off by a crash is skipped but still charged. Each child's
+recorded spend is charged to the parent's budget at the `delegate_task` call
+that started it, so a run that stopped because of its child's spend stops in
+the same place again.
+
 ## Timings and telemetry
 
 Every `ModelCalled` and `ToolCalled` event records when the call started, its
