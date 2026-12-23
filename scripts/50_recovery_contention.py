@@ -823,9 +823,10 @@ async def postgres(dsn: str, docker: bool, *, seed: int | None = None, python: t
         shutil.rmtree(work, ignore_errors=True)
 
 
-async def _postgres(dsn, docker, seed, python, tenants, quiet, quote, work):
+async def _postgres(dsn, docker, seed, python, tenants, quiet, quote, work, project=None):
     rng = random.Random(seed)
-    project = f"contention50-{uuid.uuid4().hex[:8]}"
+    # M67: example 53 names its project, so its own runs share the two tenancies with these.
+    project = project or f"contention50-{uuid.uuid4().hex[:8]}"
     Persistence.postgres(dsn, create_schema=True)
     env = dict(os.environ, DATABASE_URL=dsn)
     STATE["work"] = work

@@ -891,6 +891,16 @@ def _checks(dsn, docker, owners, resumers, pages, watch, stale):
             decisions = _rows(dsn, "SELECT principal->>'user_principal', decision FROM interruption_decisions d JOIN"
                                    " interruptions i USING (interruption_id) WHERE i.run_id = %s AND i.kind ="
                                    " 'tool_approval'", rid)
+            if not docker and proc.kind == "paused":
+                # On FakeProvider the paused run's workspace dies with its process: a resume reaching its
+                # command's pause still pending decides it cancel (FR-199, M67 owner 2026-12-22), and check 3
+                # holds the command WorkspaceLost. That one decision, and only it, names no person.
+                cut = _rows(dsn, "SELECT count(*) FROM interruptions i JOIN interruption_decisions d USING"
+                                 " (interruption_id) WHERE i.run_id = %s AND i.tool_call_id = %s AND d.decision ="
+                                 " 'reject' AND d.source = 'cancel'", rid, f"t1-{COMMAND}")[0][0]
+                if cut == 1 and (None, "reject") in decisions:
+                    decisions = list(decisions)
+                    decisions.remove((None, "reject"))
             # Each pause approved by a person: none rejected, none ended by its expiry or a cancel (no principal).
             deciders = {who for who, decision in decisions} if all(
                 who is not None and decision == "approve" for who, decision in decisions) else set()

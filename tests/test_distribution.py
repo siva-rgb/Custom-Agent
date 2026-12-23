@@ -109,6 +109,10 @@ EXPECTED_EXAMPLES = {
     "50_recovery_contention.py",
     # FR-210 (M62): rebuilding a run and checking it.
     "51_reconstruct.py",
+    # FR-212 (M64): re-running a recorded run.
+    "52_replay.py",
+    # FR-215 (M67): Phase 6 increment 3's exit signal.
+    "53_replay_contention.py",
     # FR-228 (M71): a VM workspace.
     "54_vm_workspace.py",
 }

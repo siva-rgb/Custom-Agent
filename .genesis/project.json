@@ -9,7 +9,7 @@
     "non_goals": [],
     "trust_boundary": "local repository",
     "created_at": "2026-09-05T14:48:57.894Z",
-    "updated_at": "2026-12-20T03:20:52.619Z"
+    "updated_at": "2026-12-23T16:46:51.136Z"
   },
   "policy": {
     "ponytail": "full",
@@ -24,18 +24,18 @@
   },
   "lifecycle": {
     "phase": "build",
-    "status": "active",
-    "active_task": "M67-replay-contention",
+    "status": "ready",
+    "active_task": null,
     "blocker": null,
-    "next_action": "Run the task pre-flight."
+    "next_action": "Add the next approved implementation task."
   },
   "commands": {},
   "workflow": {
     "type": "new-product",
     "started_at": "2026-09-05T14:48:57.897Z",
     "spec_check": {
-      "at": "2026-12-08T15:16:37.380Z",
-      "source_hash": "3bfc3b2aa6865fe66ab799e561dc9428fe11adc4a7a82a127f8dc6afdec08d2f",
+      "at": "2026-12-23T16:41:52.590Z",
+      "source_hash": "77c7ef39814126c7a2ece49a98e6969a42a1d0ffbb3bc2b0ffa9c5e91403b4cc",
       "requirements": [
         "AC-1",
         "AC-10",
@@ -480,13 +480,13 @@
       ]
     },
     "plan_check": {
-      "at": "2026-12-08T15:42:29.588Z",
+      "at": "2026-12-23T16:46:45.213Z",
       "source_hash": "f696cc48f6e89946f9ed3af00818d3b9c79d108ee20fa336533e0e341e276987"
     },
     "plan_approval": {
       "human": "siva-rgb (owner)",
-      "reason": "Owner 2026-12-08: go ahead with the M63 replay; M68-M74 done so P6-D41's wait is over; plan unchanged, approving activates M63",
-      "at": "2026-12-08T15:42:29.760Z",
+      "reason": "Re-approved after M67 spec amendments; no task changes",
+      "at": "2026-12-23T16:46:51.135Z",
       "source_hash": "f696cc48f6e89946f9ed3af00818d3b9c79d108ee20fa336533e0e341e276987"
     }
   },
@@ -938,12 +938,12 @@
         "NFR-8",
         "NFR-9"
       ],
-      "source_hash": "3bfc3b2aa6865fe66ab799e561dc9428fe11adc4a7a82a127f8dc6afdec08d2f",
+      "source_hash": "77c7ef39814126c7a2ece49a98e6969a42a1d0ffbb3bc2b0ffa9c5e91403b4cc",
       "approval": {
         "human": "siva-rgb (owner)",
-        "reason": "Owner re-approved the M74 specification after FR-238 was added: P6-D64 to P6-D68, FR-234 to FR-238, AC-131 (a start from a snapshot gets the copy's bound on top of the setup bound)",
-        "at": "2026-12-08T15:16:37.545Z",
-        "source_hash": "3bfc3b2aa6865fe66ab799e561dc9428fe11adc4a7a82a127f8dc6afdec08d2f"
+        "reason": "M67 closed: NFR-65 admits example 50 project parameter and example 48 FR-199 cancel; FR-215 lease and plan runs as examples 52 and 51 build them, and further named runs",
+        "at": "2026-12-23T16:46:44.884Z",
+        "source_hash": "77c7ef39814126c7a2ece49a98e6969a42a1d0ffbb3bc2b0ffa9c5e91403b4cc"
       }
     }
   ],
@@ -3431,6 +3431,46 @@
       "status": "accepted",
       "source": "tests/network_retry.py; tests/test_network_retry.py",
       "recorded_at": "2026-12-19T07:07:04.887Z"
+    },
+    {
+      "id": "DECISION-c795e503",
+      "title": "NFR-65 admits example 50's optional project (M67)",
+      "text": "Example 53 needs example 50's random runs in its own two tenancies, so example 50's _postgres takes an optional project, its own random project when None. NFR-65's list of approved test and example edits did not admit this; the owner chose to amend NFR-65 (one clause) over working around it at runtime in example 53. Spec and plan are re-approved after M67 closes, so no second task is activated.",
+      "status": "accepted",
+      "source": "owner siva-rgb, 2026-12-20",
+      "recorded_at": "2026-12-20T12:18:35.665Z"
+    },
+    {
+      "id": "DECISION-07ff2851",
+      "title": "FR-215: the lease run is built as example 52 builds it (M67 r1 F11)",
+      "text": "FR-215 said example 53's plan run and budget_lease run are built as example 51 builds them, but example 51 builds no budget_lease run. Example 53 builds it as example 52 does. The owner chose to correct FR-215's wording rather than declare the mismatch; re-approved with the spec after M67 closes.",
+      "status": "accepted",
+      "source": "owner siva-rgb, 2026-12-20; M67 review round 1 finding F11",
+      "recorded_at": "2026-12-20T13:20:01.222Z"
+    },
+    {
+      "id": "DECISION-19ca405b",
+      "title": "M67 N1 declared: whole-table counts",
+      "text": "Example 53 counts claim_citations, model_registry and schema_migrations whole, having no tenant column. Another writer to them on a shared database during a check fails the check falsely; it never makes one pass. Declared as a limitation, not fixed (owner 2026-12-21, M67 round 2 N1).",
+      "status": "accepted",
+      "source": "owner 2026-12-21",
+      "recorded_at": "2026-12-21T02:07:25.539Z"
+    },
+    {
+      "id": "DECISION-7383b813",
+      "title": "M67 N2: FR-215 admits further named runs",
+      "text": "FR-215 gains a clause: each tenancy may hold further named runs from example 52 and M66 run sets or made for the refusals (crash points, a failed approval check, a model error, a cancelled run, a held delegating run), none naming an MCP server. Spec re-approved after M67 closes (owner 2026-12-21, M67 round 2 N2).",
+      "status": "accepted",
+      "source": "owner 2026-12-21",
+      "recorded_at": "2026-12-21T02:07:25.881Z"
+    },
+    {
+      "id": "DECISION-2b0dce01",
+      "title": "M67: example 48 check 0 admits FR-199's cancel of the lost command pause",
+      "text": "The M67 regression gate failed example 48 check 0 once (seed 1): on FakeProvider a resumer read the paused run's pauses while its owner's lease still held, the lease lapsed before the resume, and the resume reached the command's pause still pending with its workspace lost, so FR-199 decided it cancel (reject, no principal). The SDK is right; the check required every pause approved by a person. Example 48's check now excuses exactly one unnamed reject when the command pause (t1-1) was decided reject by source cancel, on FakeProvider only; check 3 still holds the command WorkspaceLost. NFR-65 admits the edit. Then the regression and Docker gates are rerun.",
+      "status": "accepted",
+      "source": "owner 2026-12-22",
+      "recorded_at": "2026-12-22T10:09:54.753Z"
     }
   ],
   "knowledge": [
@@ -5087,9 +5127,9 @@
           "status": "pass",
           "evidence": {
             "human": "siva-rgb (owner)",
-            "reason": "Owner re-approved the M74 specification after FR-238 was added: P6-D64 to P6-D68, FR-234 to FR-238, AC-131 (a start from a snapshot gets the copy's bound on top of the setup bound)",
-            "source_hash": "d086c45f2fb5b8963bf9fe74eefbd08d62d3b429936086d147da9957d282adbb",
-            "observed_at": "2026-12-08T15:16:37.545Z"
+            "reason": "M67 closed: NFR-65 admits example 50 project parameter and example 48 FR-199 cancel; FR-215 lease and plan runs as examples 52 and 51 build them, and further named runs",
+            "source_hash": "255ec7d344e2580b42b7d98ea9272c88606f480bc1c6be771d72bfb2bbc0bd0c",
+            "observed_at": "2026-12-23T16:46:44.884Z"
           }
         }
       ],
@@ -5099,7 +5139,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-09-05T14:48:57.897Z",
-      "updated_at": "2026-12-08T15:16:37.545Z"
+      "updated_at": "2026-12-23T16:46:44.884Z"
     },
     {
       "id": "M1-primitives",
@@ -9876,7 +9916,7 @@
     {
       "id": "M67-replay-contention",
       "outcome": "Runs of two tenancies killed, recovered and abandoned across processes are each rebuilt with no discrepancy and re-run with no divergence, each change diverging where it first reaches, nothing written, nothing live called, nothing crossed, Phase 6 increment 3 exit signal (example 53)",
-      "state": "active",
+      "state": "done",
       "risk": "high",
       "owner": null,
       "scope": [],
@@ -9895,29 +9935,49 @@
           "id": "unit",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_replay_contention.py -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M67-replay-contention-unit.json",
+            "source_hash": "255ec7d344e2580b42b7d98ea9272c88606f480bc1c6be771d72bfb2bbc0bd0c",
+            "hash": "7b767e920bb717e087ba86da6186a6751fe02232ee3894cc38b5a35af699fe0e",
+            "observed_at": "2026-12-23T04:41:00.518Z"
+          }
         },
         {
           "id": "regression",
           "command": ".venv\\Scripts\\python.exe -m pytest -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M67-replay-contention-regression.json",
+            "source_hash": "255ec7d344e2580b42b7d98ea9272c88606f480bc1c6be771d72bfb2bbc0bd0c",
+            "hash": "220a2e8a3c73bd996ecf03017fa850449fd4c37665104973dbf795a6e4b20242",
+            "observed_at": "2026-12-23T11:34:05.763Z"
+          }
         },
         {
           "id": "docker",
           "command": ".venv\\Scripts\\python.exe -m pytest tests/test_workspace.py tests/test_workspace_tools.py tests/test_workspace_plan.py tests/test_docker_provider.py tests/test_sandbox_contention.py tests/test_compute.py tests/test_egress.py tests/test_sandboxed_mcp.py tests/test_snapshots.py tests/test_increment2_contention.py tests/test_plain_budgets.py tests/test_general_preset.py tests/test_adr12_sandbox.py tests/test_general_contention.py tests/test_delegation.py tests/test_adr12_delegation.py tests/test_delegation_contention.py tests/test_run_leases.py tests/test_durable_resume.py tests/test_durable_contention.py tests/test_turn_record.py tests/test_crash_recovery.py tests/test_recovery_contention.py tests/test_replay.py tests/test_replay_recovered.py tests/test_replay_contention.py -m docker -q -p no:cacheprovider",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "path": ".genesis/evidence/M67-replay-contention-docker.json",
+            "source_hash": "255ec7d344e2580b42b7d98ea9272c88606f480bc1c6be771d72bfb2bbc0bd0c",
+            "hash": "82d8232a91c0401d100f0ab69112cbebd5c41ca52a3f2477bc77c62f08f46a63",
+            "observed_at": "2026-12-23T16:28:55.031Z"
+          }
         },
         {
           "id": "independent-review",
           "command": "",
           "mandatory": true,
-          "status": "pending",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "human": "siva-rgb (owner)",
+            "reason": "Round 2 review approved (Sonnet 5.5); S1 fixed and pinned by check 159; N1 declared, N2 clause added; unit, regression and docker gates pass on source hash 255ec7d344e2",
+            "source_hash": "255ec7d344e2580b42b7d98ea9272c88606f480bc1c6be771d72bfb2bbc0bd0c",
+            "observed_at": "2026-12-23T16:41:45.518Z"
+          }
         }
       ],
       "next_action": "Run the task pre-flight.",
@@ -9926,7 +9986,7 @@
       "failures": [],
       "limitations": [],
       "created_at": "2026-11-30T10:35:09.250Z",
-      "updated_at": "2026-12-08T15:42:29.401Z"
+      "updated_at": "2026-12-23T16:41:46.304Z"
     },
     {
       "id": "M68-structured-output",
@@ -12988,6 +13048,15 @@
       "task": "M66-replay-recovered",
       "human": "siva-rgb (owner)",
       "reason": "Owner approved after the L4 review (approve, no blocking findings; S1, S2, N1 fixed), the example 52 renewer-thread fix, and the one-visible-network-retry change (DECISION-a2453bf9); gate run 8 passed unit 13, regression 4749, docker 251 with no retries.",
+      "revision": null
+    },
+    {
+      "id": "453813ae-be11-40d2-b9bd-37cbe70cc7ce",
+      "at": "2026-12-23T16:41:45.518Z",
+      "action": "approve",
+      "task": "M67-replay-contention",
+      "human": "siva-rgb (owner)",
+      "reason": "Round 2 review approved (Sonnet 5.5); S1 fixed and pinned by check 159; N1 declared, N2 clause added; unit, regression and docker gates pass on source hash 255ec7d344e2",
       "revision": null
     }
   ],
