@@ -42,17 +42,23 @@ jobs:
           $env:PGPASSWORD = "root"
           & "$env:PGBIN\createdb.exe" -U postgres -h localhost agentsdk
 
+      # Editable, as the README installs it: the examples the tests start as subprocesses import
+      # agentsdk from the checkout.
       - name: Install
-        run: python -m pip install -r requirements.txt
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install -e . --no-deps --no-build-isolation
 
       # About 1,650 tests, 30 minutes. Deselected by name: test_live_* (each calls a real model),
       # and one wait whose re-reads are bounded at 4.6 s against a 4.5 s target, too tight for a
       # shared runner (it passes alone and runs in the full suite before each review). And AC-19's
       # credential scan, which reads the maintainer's .env to know what to look for: CI has none.
+      # And the dependency check that reads pyproject.toml at a commit of the maintainer's local
+      # history (6e59220): this repository is a filtered copy, whose commit ids differ.
       - name: Offline tests
         run: >-
           python -m pytest -q -p no:cacheprovider
-          -k "not test_live and not test_the_approval_wait_rereads_within_4_5_s and not test_no_tracked_or_committable_file_contains_a_credential"
+          -k "not test_live and not test_the_approval_wait_rereads_within_4_5_s and not test_no_tracked_or_committable_file_contains_a_credential and not test_the_runtime_dependencies_are_unchanged_and_the_workspace_package_ships"
           tests/test_agent_loop.py tests/test_tool_executor.py tests/test_validation_and_guard.py
           tests/test_budget.py tests/test_persistence.py tests/test_reconstruct.py
           tests/test_approvals.py tests/test_orchestrator.py tests/test_plan.py tests/test_ledger.py
