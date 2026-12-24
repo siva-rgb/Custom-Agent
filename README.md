@@ -1,14 +1,64 @@
 # Custom Agent SDK
 
-A Python SDK for building tool-using AI agents on your own terms: no vendor agent
-framework underneath, every tool call validated and permission-checked before it
-runs, every result tagged with where it came from, and every run optionally
-persisted so you can reconstruct exactly what happened afterwards.
+[![CI](https://github.com/siva-rgb/Custom-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/siva-rgb/Custom-Agent/actions/workflows/ci.yml)
+![Python 3.11](https://img.shields.io/badge/python-3.11-blue)
+![License MIT](https://img.shields.io/badge/license-MIT-green)
 
-> **Status: `0.1.0.dev0`, pre-release.** Phase 0 (the single-agent foundation) and
-> a store-hardening milestone for Phase 2 are complete, each approved by an
-> independent review; the suite has 1504 tests. It is not on PyPI yet, and a lot is
-> deliberately not built -- see [What it does not do yet](#what-it-does-not-do-yet).
+**A governed runtime for AI agents.** It is for the cases where you must be
+able to prove what an agent did, what it cost, and that it stayed inside its
+limits, even when its process crashes halfway.
+
+- **Every tool call is checked before it runs.** Arguments are validated against
+  the tool's schema, permission is checked, hooks may intercept, and a call that
+  needs a person waits for their approval, durably, across restarts.
+- **Every run can be proven afterwards.** Runs, messages, events and costs are
+  stored in your own PostgreSQL, scoped per tenant and project. A stored run can be
+  rebuilt turn by turn and re-run against its recorded model answers.
+- **Budgets are enforced, not reported.** A USD or token ceiling stops a run,
+  a plan or a delegated child before it overspends.
+- **Untrusted work runs sandboxed.** Commands run in Docker containers or
+  VirtualBox VMs with no network but an allow list, behind a proxy the SDK owns.
+- **Crashes are recovered.** A run killed mid-turn is resumed by another process
+  from its last stored step, with no finished tool call run twice, or abandoned.
+- **Any model.** It speaks the OpenAI-compatible chat completions API over plain
+  HTTP: verified on OpenAI and Anthropic models through a LiteLLM gateway, and
+  usable with any server that speaks that API. No vendor agent framework underneath.
+
+Also built in: multi-agent plans run as task graphs with acceptance criteria and
+replanning, delegation to subagents, an evidence ledger of claims and their
+sources with a critic, native MCP with every tool version pinned until accepted,
+structured output, prompt caching and token streaming.
+
+> **Status: `0.1.0.dev0`, pre-release, not on PyPI yet.** Built specification
+> first, 74 milestones so far through Phase 6, each approved only after an independent
+> review. About 31,000 lines of SDK and 71,000 lines of tests: about 4,800 tests in
+> the regression suite, plus Docker and VM suites, and 54 runnable examples. Tested
+> on Python 3.11; the built-in file tools are Windows-only in this release.
+> Known limits are listed in full under
+> [What it does not do yet](#what-it-does-not-do-yet).
+
+## Where it fits
+
+Measured against the Claude Agent SDK on the same model (Claude Haiku 4.5),
+through the same gateway, on 42 tasks run 3 times each: file reading, multi-step
+work, sandboxed coding with hidden test cases, fetches and delegation
+([report](evals/adr12/reports/adr12-comparison-2026-12-03.md), [harness](evals/adr12/README.md)):
+
+| | tasks passed | tokens | cost | median wall time |
+|---|---|---|---|---|
+| this SDK, in its sandbox, under budget ceilings | 122 of 126 | 2.2 M | $2.13 | 14.6 s |
+| Claude Agent SDK, no sandbox or budget | 121 of 126 | 5.0 M | $1.59 | 12.3 s |
+
+The same pass rate with less than half the tokens, inside a governed sandbox. It
+costs more because the Claude Agent SDK gets much more from prompt caching, and it
+is a little slower. One model and one task set: read it as parity, not as a win.
+
+The general agent SDKs (Claude Agent SDK, OpenAI Agents SDK, Google ADK) are
+backed by large teams and offer more languages, hosted tracing, developer UIs
+and deployment targets. This SDK does not compete on that breadth. It is built
+for the governance those SDKs leave to the application: stored, tenant-scoped
+runs, enforced budgets, durable approvals, sandboxed execution, crash recovery
+and replay.
 
 ## What it does
 
@@ -250,7 +300,23 @@ persisted so you can reconstruct exactly what happened afterwards.
 
 ## What it does not do yet
 
-Stated plainly, because an SDK that overstates itself costs you a week:
+Stated plainly, because an SDK that overstates itself costs you a week. The
+headline gaps:
+
+- **Python only**, tested on 3.11; the built-in file tools are Windows-only.
+- **One wire format**, OpenAI-compatible chat completions; Anthropic's native
+  Messages API and others are reached through a gateway.
+- **No hosted tooling**: no tracing dashboard or developer UI. Runs are read
+  from PostgreSQL or exported as OpenTelemetry spans.
+- **Children, budget leases and plans** are not yet recovered after a crash
+  (Phase 6's last increment); a plain run is.
+- **Not on PyPI yet**: install from the repository.
+
+Every edge case found and declared during the reviews, each with the milestone
+that declared it:
+
+<details>
+<summary>The full list of declared limits</summary>
 
 | not built | where it lands |
 |---|---|
@@ -262,8 +328,6 @@ Stated plainly, because an SDK that overstates itself costs you a week:
 | A write tool re-reads its target's hash just before replacing it, but a program outside the SDK can still change the file between that read and the replace; the window cannot be closed from user mode | Declared (M31) |
 | A write is refused `target in use` when any other program reading it, or otherwise holding it open, has it open at the moment of the replace -- in M31's review 43 of 60 writes were refused with one reader polling -- so on a machine with editors or indexers it is common; it is not retried, and the model sees the refusal and may try again | Declared (M31, corrected M32) |
 | No model can record an externally validated outcome: `Runner.record_validation` is in no tool registry and no tool the SDK ships calls it. A custom tool is first-party code in your process and reaches the Runner through its scope, as it reaches the ledger store, so it could call `record_validation`; in-process code is outside the threat model | Declared (M26a) |
-| Streaming of model tokens as they are generated (a run's events do stream, through `RunHandle.events()`) | Later; not yet scheduled |
-| Native MCP over Streamable HTTP, MCP resources and prompts, and a server's requests for input | Phase 4 (M35, M36) |
 | A tool's hash covers its name as well as the description, schemas and annotations FR-127 names, so two tools of one server with the same description and schemas never share one, and accepting one never accepts the other | Declared (M34) |
 | A hash covers every field a person or a model can read -- a tool's title too, a prompt's arguments, a template's URI template and type -- and never `_meta`, `icons` or `execution`, which the SDK never reads, shows or fetches; the `mcp` library drops annotation keys it does not know before the SDK sees them (owner's choice, M35) | Declared (M35) |
 | A schema the SDK could not check within its 10 s is refused, and that verdict is kept for the connection's life, so a listing read again does not check it again: a check that timed out on a slow host keeps that tool skipped until the schema changes or the server starts again (owner's choice, M35) | Declared (M35) |
@@ -352,8 +416,6 @@ Stated plainly, because an SDK that overstates itself costs you a week:
 | A Runner given MCP servers runs them on one event loop of its own, on a background thread, whichever loop its runs are on; `Runner.aclose()` ends that thread with the servers | Declared (M33) |
 | A server that cannot be reached is retried once a minute per tenant and project, so N tenancies of one Runner each wait one `connect_timeout` a minute on a server that is down | Declared (M33) |
 | A server that writes something other than MCP to its stdout -- its environment, say -- has that line quoted in the `mcp` library's own parse-error log record (`mcp.client.stdio`), which the SDK does not silence | Declared (M33) |
-| A paused run resuming after its process restarts | Phase 6 |
-| Pause and resume; durable interruptions (cancel is built) | Phase 6 |
 | The execution manifest's `tools_sent` records the tools a run's agent is sent, written at run start with the rest of its configuration, so a run that ends before its first request records a set it never sent | Declared (M21) |
 | A fetch tool widened to a broader cache scope keeps serving the run's own version recorded at the narrower one until that version expires | Declared (M23) |
 | A claim's labels count the run's tool results already in its history when `record_claim` is called; results of other calls in the same parallel batch are not yet there and do not count | Declared (M23) |
@@ -375,6 +437,8 @@ Stated plainly, because an SDK that overstates itself costs you a week:
 | Structured output is a parsed JSON document, not a typed object: `RunResult.structured` (M68) is set for a completed run with an `output_schema`, and `RunConfig(strict_output=True)` asks the provider to constrain its answer as well. A resume compares the schema by its JSON text with keys sorted, so a schema that is equal but written differently (`1` against `1.0`) is refused as a mismatch | Declared (M68) |
 | Prompt caching is on by default: `OpenAICompatibleModelClient` marks the system message and the last message with text `cache_control: ephemeral`, which Anthropic models need and other providers ignore. A provider that refuses the marker is sent the call again without it, and that client sends none again; `cache_prompts=False` sends none. A prompt under the model's minimum cacheable length is sent marked and simply not cached | Declared (M69) |
 | Token streaming is a side channel: `RunConfig(stream_text=True)` on a run from `Runner.start` yields the model's text as `TextDelta`s through `RunHandle.text()`, assistant text only (no tool-call arguments), never stored. A run from `Runner.run`, a child run and a compaction stream nothing. A provider whose 4xx names `stream` or `stream_options` (as a word: not "upstream" or "streaming") is sent the call again unstreamed and that client never streams again; its answers then reach `text()` whole, one delta per call, as do the answers of a provider that ignores `stream` and answers unstreamed. A key split across two pieces is redacted in the stored answer but not in the pieces | Declared (M70) |
+
+</details>
 
 ## Requirements
 
@@ -806,6 +870,13 @@ credentials -- which is also how the test suite checks them.
 | [`45_delegation_contention.py`](scripts/45_delegation_contention.py) | Phase 5A increment 2's exit signal: delegating general agents of two tenancies share one Runner, started shuffled with random delays. Each child stays within its reservation and each parent within its ceiling, a runaway's child stopped by its reservation and the runaway by its ceiling; a child's workspace holds only the file its call named, as the child lists it while it runs, while a path outside the parent's workspace, a link and a file past the transfer's bound are refused, spawning nothing; a child's own `delegate_task` is refused, so no run reaches depth 2; every spawn under `REQUIRE_APPROVAL` waits for its decision; neither tenancy can reach the other's workspaces (a parent's kept one, a child's while it runs), though each can snapshot and release its own, rows or answers; cancelling a parent cancels its running child, its long command killed inside the kill's bound with no kill error, rather than run out or abandoned; and after `Runner.aclose()` nothing of either remains. Every check has a witness that its subject happened. The nester is scripted in every mode, since a child has no `delegate_task` for a live model to call (DECISION-bd482fe5). `--offline` on `FakeProvider`; `--scripted` and live need Docker (FR-190) |
 | [`46_leases.py`](scripts/46_leases.py) | Run leases, Phase 6 increment 1: on PostgreSQL each run carries an owner and a lease its Runner renews, and a run's owner and the Runner that decides its pause need not be the same. A second process lists the first's pause with `owner_live` true and decides it, and the first, still alive, runs the approved call within 5 s; once the first is killed, its next pause is listed `owner_live` false after its lease lapses and is still decided, the run left `running` for a resume (M57); a run whose owner is replaced in the store stops with `RunLeaseLost` and writes nothing after; the other tenancy lists and decides none of these. Each check has a store witness and records a FAIL, never an abort. `--offline` shows what stays in memory (another Runner's `decide` refused `UnknownInterruption`, a paused run taking no lease); `--postgres` needs `DATABASE_URL` (FR-194) |
 | [`47_durable_pauses.py`](scripts/47_durable_pauses.py) | Durable pauses: a delegating general agent paused on a spawn approval and a `run_command` approval, after an earlier batch ran, outlives its killed process. A second process lists both pauses with `owner_live` false, decides them and resumes the run with `Runner.resume` and the same spec: it completes with the earlier batch's result kept in position and run once, its usage continuous across the stop. On Docker its workspace is reattached with its file; on `FakeProvider`, whose workspaces die with their process, it is lost, the paused command fails `WorkspaceLost` and the model is told. A resume with a changed spec, a changed configuration, a child or a live lease is refused before anything is written; `aclose()` detaches a paused run, raising `RunDetached`, writing nothing and keeping its workspace, and the run is resumable once its lease lapses; a paused run whose `Runner.run` caller is cancelled still ends `cancelled`. `--offline` shows the refusal that stays in memory (`RunNotResumable('in-memory store')`); `--postgres` needs `DATABASE_URL`, and `--postgres --docker` Docker too (FR-200) |
+| [`48_durable_contention.py`](scripts/48_durable_contention.py) | Phase 6 increment 1's exit signal: general agents of two tenancies in several processes on one store, the processes killed at random while paused, while an approved command runs, while a child runs; each paused run resumed exactly once, with nothing repeated or crossed between tenancies |
+| [`49_crash_recovery.py`](scripts/49_crash_recovery.py) | Crash recovery: a run killed at any point while running is listed recoverable by another process once its lease lapses and completes from its last stored step: a cut-off model call is made again, a finished tool call never runs again; or it is abandoned |
+| [`50_recovery_contention.py`](scripts/50_recovery_contention.py) | Phase 6 increment 2's exit signal: runs of two tenancies killed at random while running, paused and recovering, each recovered exactly once or abandoned once, with nothing repeated or crossed |
+| [`51_reconstruct.py`](scripts/51_reconstruct.py) | Rebuilding a run: `Runner.reconstruct` reads everything stored of one run in one read-only transaction, turn by turn, and `RunRecord.check()` compares the rebuild with the run's stored state, rule by rule |
+| [`52_replay.py`](scripts/52_replay.py) | Re-running a run: `Runner.replay` drives a recorded run's agent loop again in memory, each model call served its recorded answer and each tool call checked against the record, the first difference reported |
+| [`53_replay_contention.py`](scripts/53_replay_contention.py) | Phase 6 increment 3's exit signal: runs of two tenancies killed, recovered and abandoned across processes, each rebuilt with no discrepancy and re-run with no divergence |
+| [`54_vm_workspace.py`](scripts/54_vm_workspace.py) | A VM workspace: example 33's agent with a VirtualBox VM of its own, each command a sandboxed systemd unit inside it, behind two walls: the unit's sandbox and the VM's own kernel |
 
 ```bash
 python scripts/02_custom_tools.py --offline
@@ -834,10 +905,26 @@ Narrowing that is a known, recorded gap.
 .venv/Scripts/python -m pytest -q
 ```
 
-The full suite (1504 tests) runs against a **real database and the live gateway**,
-including an evaluation that calls two real models and spends tokens. Tests that
-need configuration fail rather than skip when it is missing, on purpose: a test
-suite that skips to green proves nothing.
+The suite needs a PostgreSQL database (`DATABASE_URL`) for every run. A
+throwaway local one is enough:
+
+```bash
+docker run -d --name agentsdk-pg -e POSTGRES_PASSWORD=pg -p 5432:5432 postgres:16
+# DATABASE_URL=postgresql://postgres:pg@localhost:5432/postgres
+```
+
+**The offline core** needs nothing else: no model, no key, no tokens spent. It is
+what [CI](.github/workflows/ci.yml) runs on every push, and the file list there is
+the command to run it yourself.
+
+**The full suite** (about 4,800 tests) also needs a live OpenAI-compatible
+gateway (`BASE_URL`, `MODEL_API_KEY`): some tests call real models and spend
+tokens, among them an evaluation against two. The Docker suite (`-m docker`) needs
+a running Docker daemon, and the VM suite (`-m vm`) VirtualBox and a template built
+by `scripts/vm/build_template.py`. All three run before each milestone's review.
+
+A test that needs configuration fails rather than skips when it is missing, on
+purpose: a suite that skips to green proves nothing.
 
 ## How it was built
 
@@ -870,6 +957,8 @@ agentsdk/
   migrations/       numbered schema changes
 scripts/            runnable examples, live or --offline
 tests/              the test suite
+evals/adr12/        the comparison with the Claude Agent SDK, and its reports
+design/             the original design documents: master design, high- and low-level design
 SPEC.md             the specification
 .genesis/           decisions, knowledge, evidence and review verdicts
 ```

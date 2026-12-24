@@ -1,0 +1,63 @@
+# The offline core of the test suite, on every push and pull request.
+#
+# The full suite also calls a live model gateway and runs Docker and VirtualBox suites; those run
+# on the maintainer's machine before each milestone's review. This job runs the test files that
+# need only PostgreSQL. BASE_URL points at a closed local port, so a test that tried to reach a
+# model would fail here rather than call one.
+#
+# Windows, because the built-in file tools are Windows-only in this release. The runner image
+# ships PostgreSQL with its service stopped: user postgres, password root.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-tests:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      DATABASE_URL: postgresql://postgres:root@localhost:5432/agentsdk
+      BASE_URL: http://127.0.0.1:9
+      MODEL_API_KEY: offline-no-key
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Start PostgreSQL
+        shell: pwsh
+        run: |
+          $svc = Get-Service -Name "postgresql*" | Select-Object -First 1
+          Set-Service -Name $svc.Name -StartupType Manual
+          Start-Service -Name $svc.Name
+          $env:PGPASSWORD = "root"
+          & "$env:PGBIN\createdb.exe" -U postgres -h localhost agentsdk
+
+      - name: Install
+        run: python -m pip install -r requirements.txt
+
+      # About 1,650 tests, 30 minutes. Deselected by name: test_live_* (each calls a real model),
+      # and one wait whose re-reads are bounded at 4.6 s against a 4.5 s target, too tight for a
+      # shared runner (it passes alone and runs in the full suite before each review). And AC-19's
+      # credential scan, which reads the maintainer's .env to know what to look for: CI has none.
+      - name: Offline tests
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          -k "not test_live and not test_the_approval_wait_rereads_within_4_5_s and not test_no_tracked_or_committable_file_contains_a_credential"
+          tests/test_agent_loop.py tests/test_tool_executor.py tests/test_validation_and_guard.py
+          tests/test_budget.py tests/test_persistence.py tests/test_reconstruct.py
+          tests/test_approvals.py tests/test_orchestrator.py tests/test_plan.py tests/test_ledger.py
+          tests/test_mcp_catalog.py tests/test_mcp_client.py tests/test_run_handles.py
+          tests/test_streaming.py tests/test_structured_output.py tests/test_workspace.py
+          tests/test_crash_recovery.py tests/test_replay.py tests/test_distribution.py
+          tests/test_builtin_tools.py tests/test_model_client.py tests/test_network_retry.py
+          tests/test_primitives.py tests/test_run_leases.py
